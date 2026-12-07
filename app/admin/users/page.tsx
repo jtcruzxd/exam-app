@@ -2,11 +2,11 @@
 
 import { useState, useEffect, useCallback } from 'react';
 
+// ── Examiners ────────────────────────────────────────────────
 interface ExaminerSection {
   section_id: string;
   sections: { id: string; name: string } | null;
 }
-
 interface Examiner {
   id: string;
   username: string;
@@ -14,29 +14,57 @@ interface Examiner {
   examiner_sections: ExaminerSection[];
 }
 
+// ── Students ─────────────────────────────────────────────────
+interface Student {
+  id: string;
+  username: string;
+  full_name: string | null;
+  created_at: string;
+  section_id: string | null;
+  section_name: string | null;
+  score: number | null;
+  total_points: number | null;
+  submitted_at: string | null;
+  exam_started_at: string | null;
+  exam_title: string | null;
+}
+
 interface Section {
   id: string;
   name: string;
 }
 
+type Tab = 'examiners' | 'students';
+
 export default function UsersPage() {
+  const [tab, setTab] = useState<Tab>('students');
+
+  // ── Examiners state ────────────────────────────────────────
   const [examiners, setExaminers] = useState<Examiner[]>([]);
   const [sections, setSections] = useState<Section[]>([]);
   const [showForm, setShowForm] = useState(false);
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
+  const [exUsername, setExUsername] = useState('');
+  const [exPassword, setExPassword] = useState('');
   const [selectedSections, setSelectedSections] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
+
+  // ── Students state ─────────────────────────────────────────
+  const [students, setStudents] = useState<Student[]>([]);
+  const [studentFilter, setStudentFilter] = useState('');
+
+  // ── Shared ─────────────────────────────────────────────────
   const [success, setSuccess] = useState('');
   const [error, setError] = useState('');
 
   const load = useCallback(async () => {
-    const [usersRes, secRes] = await Promise.all([
+    const [usersRes, secRes, studRes] = await Promise.all([
       fetch('/api/admin/users'),
       fetch('/api/sections'),
+      fetch('/api/admin/students'),
     ]);
     if (usersRes.ok) setExaminers(await usersRes.json());
     if (secRes.ok) setSections(await secRes.json());
+    if (studRes.ok) setStudents(await studRes.json());
   }, []);
 
   useEffect(() => { load(); }, [load]);
@@ -46,6 +74,7 @@ export default function UsersPage() {
     else { setSuccess(msg); setTimeout(() => setSuccess(''), 3000); }
   }
 
+  // ── Examiners logic ────────────────────────────────────────
   function toggleSection(id: string) {
     setSelectedSections((prev) =>
       prev.includes(id) ? prev.filter((s) => s !== id) : [...prev, id]
@@ -59,12 +88,12 @@ export default function UsersPage() {
     const res = await fetch('/api/admin/users', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password, sectionIds: selectedSections }),
+      body: JSON.stringify({ username: exUsername, password: exPassword, sectionIds: selectedSections }),
     });
     const data = await res.json();
     if (!res.ok) { flash(data.error, true); }
     else {
-      setUsername(''); setPassword(''); setSelectedSections([]); setShowForm(false);
+      setExUsername(''); setExPassword(''); setSelectedSections([]); setShowForm(false);
       flash('Examiner created.');
       load();
     }
@@ -72,118 +101,314 @@ export default function UsersPage() {
   }
 
   async function deleteExaminer(id: string, name: string) {
-    if (!confirm('Delete examiner "' + name + '"?')) return;
-    await fetch('/api/admin/users/' + id, { method: 'DELETE' });
+    if (!confirm(`Delete examiner "${name}"?`)) return;
+    await fetch(`/api/admin/users/${id}`, { method: 'DELETE' });
     flash('Examiner deleted.');
     load();
   }
 
+  // ── Students logic ─────────────────────────────────────────
+  async function deleteStudent(id: string, name: string) {
+    if (!confirm(`Delete student "${name}"? This will also remove their exam result and attempt record.`)) return;
+    await fetch(`/api/admin/students/${id}`, { method: 'DELETE' });
+    flash('Student deleted.');
+    load();
+  }
+
+  const filteredStudents = students.filter((s) => {
+    if (!studentFilter) return true;
+    const q = studentFilter.toLowerCase();
+    return (
+      s.username.toLowerCase().includes(q) ||
+      (s.full_name ?? '').toLowerCase().includes(q) ||
+      (s.section_name ?? '').toLowerCase().includes(q)
+    );
+  });
+
+  const studentsWithResult = students.filter((s) => s.submitted_at !== null).length;
+  const studentsPending = students.filter((s) => s.submitted_at === null && s.exam_started_at !== null).length;
+
   return (
-    <div className="max-w-3xl">
-      <div className="flex items-center justify-between mb-6">
-        <h1 className="text-2xl font-bold text-gray-900">Examiners</h1>
-        <button onClick={() => setShowForm(!showForm)}
-          className="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 rounded-lg">
-          + Add Examiner
+    <div className="max-w-5xl">
+      <h1 className="text-2xl font-bold text-gray-900 mb-6">Users</h1>
+
+      {/* Tabs */}
+      <div className="flex gap-1 mb-6 bg-gray-100 rounded-xl p-1 w-fit">
+        <button
+          onClick={() => setTab('students')}
+          className={`px-5 py-2 rounded-lg text-sm font-medium transition-colors ${
+            tab === 'students' ? 'bg-white shadow text-gray-900' : 'text-gray-500 hover:text-gray-700'
+          }`}
+        >
+          Students
+          {students.length > 0 && (
+            <span className="ml-2 bg-blue-100 text-blue-700 text-xs font-semibold px-1.5 py-0.5 rounded-full">
+              {students.length}
+            </span>
+          )}
+        </button>
+        <button
+          onClick={() => setTab('examiners')}
+          className={`px-5 py-2 rounded-lg text-sm font-medium transition-colors ${
+            tab === 'examiners' ? 'bg-white shadow text-gray-900' : 'text-gray-500 hover:text-gray-700'
+          }`}
+        >
+          Examiners
+          {examiners.length > 0 && (
+            <span className="ml-2 bg-gray-200 text-gray-600 text-xs font-semibold px-1.5 py-0.5 rounded-full">
+              {examiners.length}
+            </span>
+          )}
         </button>
       </div>
 
-      {showForm && (
-        <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5 mb-6">
-          <h2 className="font-semibold text-gray-800 mb-4">New Examiner Account</h2>
-          <form onSubmit={createExaminer} className="space-y-4">
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Username</label>
-                <input type="text" value={username} onChange={(e) => setUsername(e.target.value)}
-                  required placeholder="e.g. teacher_santos"
-                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Password</label>
-                <input type="password" value={password} onChange={(e) => setPassword(e.target.value)}
-                  required minLength={8} placeholder="Min. 8 characters"
-                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
-              </div>
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">Assign Sections</label>
-              <div className="flex flex-wrap gap-2">
-                {sections.map((s) => (
-                  <button key={s.id} type="button" onClick={() => toggleSection(s.id)}
-                    className={`px-3 py-1.5 rounded-lg text-sm font-medium border transition-colors ${
-                      selectedSections.includes(s.id)
-                        ? 'bg-blue-600 text-white border-blue-600'
-                        : 'bg-white text-gray-700 border-gray-300 hover:border-blue-400'
-                    }`}>
-                    {s.name}
-                  </button>
-                ))}
-              </div>
-            </div>
-            {error && <p className="text-red-600 text-sm">{error}</p>}
-            <div className="flex gap-3">
-              <button type="submit" disabled={saving}
-                className="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 rounded-lg disabled:opacity-50">
-                {saving ? 'Creating...' : 'Create Examiner'}
-              </button>
-              <button type="button" onClick={() => setShowForm(false)}
-                className="text-sm text-gray-600 hover:text-gray-900 px-4 py-2">Cancel</button>
-            </div>
-          </form>
-        </div>
-      )}
-
+      {/* Flash messages */}
       {success && (
         <div className="bg-green-50 border border-green-200 text-green-700 text-sm px-4 py-2 rounded-lg mb-4">{success}</div>
       )}
+      {error && (
+        <div className="bg-red-50 border border-red-200 text-red-600 text-sm px-4 py-2 rounded-lg mb-4">{error}</div>
+      )}
 
-      <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
-        {examiners.length === 0 ? (
-          <div className="px-6 py-10 text-center text-gray-400 text-sm">No examiners yet.</div>
-        ) : (
-          <table className="w-full text-sm">
-            <thead className="bg-gray-50 border-b border-gray-200">
-              <tr>
-                <th className="text-left px-5 py-3 font-medium text-gray-600">Username</th>
-                <th className="text-left px-5 py-3 font-medium text-gray-600">Sections</th>
-                <th className="text-left px-5 py-3 font-medium text-gray-600">Created</th>
-                <th className="px-5 py-3"></th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {examiners.map((ex) => (
-                <tr key={ex.id}>
-                  <td className="px-5 py-3 font-medium text-gray-900">{ex.username}</td>
-                  <td className="px-5 py-3">
-                    <div className="flex flex-wrap gap-1">
-                      {ex.examiner_sections.length === 0 ? (
-                        <span className="text-gray-400 text-xs">None assigned</span>
-                      ) : (
-                        ex.examiner_sections.map((es) => (
-                          <span key={es.section_id}
-                            className="bg-blue-100 text-blue-700 text-xs font-medium px-2 py-0.5 rounded-full">
-                            {es.sections?.name}
-                          </span>
-                        ))
-                      )}
-                    </div>
-                  </td>
-                  <td className="px-5 py-3 text-gray-400 text-xs">
-                    {new Date(ex.created_at).toLocaleDateString()}
-                  </td>
-                  <td className="px-5 py-3 text-right">
-                    <button onClick={() => deleteExaminer(ex.id, ex.username)}
-                      className="text-red-500 hover:text-red-700 text-xs font-medium">
-                      Delete
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
+      {/* ── STUDENTS TAB ──────────────────────────────────── */}
+      {tab === 'students' && (
+        <div className="space-y-5">
+          {/* Stats */}
+          <div className="grid grid-cols-3 gap-4">
+            <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5">
+              <div className="text-2xl font-bold text-gray-900">{students.length}</div>
+              <div className="text-sm text-gray-500">Registered</div>
+            </div>
+            <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5">
+              <div className="text-2xl font-bold text-green-600">{studentsWithResult}</div>
+              <div className="text-sm text-gray-500">Submitted</div>
+            </div>
+            <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5">
+              <div className="text-2xl font-bold text-amber-500">{studentsPending}</div>
+              <div className="text-sm text-gray-500">In progress</div>
+            </div>
+          </div>
+
+          {/* Search */}
+          <div className="flex items-center gap-3">
+            <input
+              type="search"
+              value={studentFilter}
+              onChange={(e) => setStudentFilter(e.target.value)}
+              placeholder="Search by name, username, or section…"
+              className="border border-gray-300 rounded-lg px-3 py-1.5 text-sm w-72 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            {studentFilter && (
+              <button onClick={() => setStudentFilter('')} className="text-xs text-gray-400 hover:text-gray-600">
+                Clear
+              </button>
+            )}
+            <span className="text-xs text-gray-400 ml-auto">{filteredStudents.length} shown</span>
+          </div>
+
+          {/* Table */}
+          <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
+            {filteredStudents.length === 0 ? (
+              <div className="px-6 py-10 text-center text-gray-400 text-sm">
+                {students.length === 0 ? 'No students have registered yet.' : 'No students match your search.'}
+              </div>
+            ) : (
+              <table className="w-full text-sm">
+                <thead className="bg-gray-50 border-b border-gray-200">
+                  <tr>
+                    <th className="text-left px-5 py-3 font-medium text-gray-600">Full Name</th>
+                    <th className="text-left px-5 py-3 font-medium text-gray-600">Username</th>
+                    <th className="text-left px-5 py-3 font-medium text-gray-600">Section</th>
+                    <th className="text-left px-5 py-3 font-medium text-gray-600">Status</th>
+                    <th className="text-left px-5 py-3 font-medium text-gray-600">Score</th>
+                    <th className="text-left px-5 py-3 font-medium text-gray-600">Registered</th>
+                    <th className="px-5 py-3"></th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {filteredStudents.map((s) => {
+                    const hasResult = s.submitted_at !== null;
+                    const inProgress = !hasResult && s.exam_started_at !== null;
+                    const pct = hasResult && s.total_points
+                      ? Math.round((s.score! / s.total_points) * 100)
+                      : null;
+                    const passed = pct !== null && pct >= 75;
+
+                    return (
+                      <tr key={s.id} className="hover:bg-gray-50">
+                        <td className="px-5 py-3 font-medium text-gray-900">
+                          {s.full_name || '—'}
+                        </td>
+                        <td className="px-5 py-3 text-gray-500 text-xs">{s.username}</td>
+                        <td className="px-5 py-3">
+                          {s.section_name ? (
+                            <span className="bg-blue-100 text-blue-700 text-xs font-medium px-2 py-0.5 rounded-full">
+                              {s.section_name}
+                            </span>
+                          ) : (
+                            <span className="text-gray-300 text-xs">—</span>
+                          )}
+                        </td>
+                        <td className="px-5 py-3">
+                          {hasResult ? (
+                            <span className="inline-flex items-center gap-1 bg-green-100 text-green-700 text-xs font-semibold px-2 py-0.5 rounded-full">
+                              <span className="w-1.5 h-1.5 bg-green-500 rounded-full" />
+                              Submitted
+                            </span>
+                          ) : inProgress ? (
+                            <span className="inline-flex items-center gap-1 bg-amber-100 text-amber-700 text-xs font-semibold px-2 py-0.5 rounded-full">
+                              <span className="w-1.5 h-1.5 bg-amber-400 rounded-full animate-pulse" />
+                              In progress
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 bg-gray-100 text-gray-500 text-xs font-semibold px-2 py-0.5 rounded-full">
+                              <span className="w-1.5 h-1.5 bg-gray-400 rounded-full" />
+                              Not started
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-5 py-3">
+                          {hasResult ? (
+                            <div className="flex items-center gap-2">
+                              <span className="text-gray-900 font-medium">
+                                {s.score}/{s.total_points}
+                              </span>
+                              <span className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
+                                passed ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'
+                              }`}>
+                                {pct}%
+                              </span>
+                            </div>
+                          ) : (
+                            <span className="text-gray-300 text-xs">—</span>
+                          )}
+                        </td>
+                        <td className="px-5 py-3 text-gray-400 text-xs">
+                          {new Date(s.created_at).toLocaleDateString()}
+                        </td>
+                        <td className="px-5 py-3 text-right">
+                          <button
+                            onClick={() => deleteStudent(s.id, s.full_name || s.username)}
+                            className="text-red-500 hover:text-red-700 text-xs font-medium"
+                          >
+                            Delete
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ── EXAMINERS TAB ─────────────────────────────────── */}
+      {tab === 'examiners' && (
+        <div className="space-y-5">
+          <div className="flex justify-end">
+            <button
+              onClick={() => setShowForm(!showForm)}
+              className="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 rounded-lg"
+            >
+              + Add Examiner
+            </button>
+          </div>
+
+          {showForm && (
+            <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5">
+              <h2 className="font-semibold text-gray-800 mb-4">New Examiner Account</h2>
+              <form onSubmit={createExaminer} className="space-y-4">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Username</label>
+                    <input type="text" value={exUsername} onChange={(e) => setExUsername(e.target.value)}
+                      required placeholder="e.g. teacher_santos"
+                      className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Password</label>
+                    <input type="password" value={exPassword} onChange={(e) => setExPassword(e.target.value)}
+                      required minLength={8} placeholder="Min. 8 characters"
+                      className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">Assign Sections</label>
+                  <div className="flex flex-wrap gap-2">
+                    {sections.map((s) => (
+                      <button key={s.id} type="button" onClick={() => toggleSection(s.id)}
+                        className={`px-3 py-1.5 rounded-lg text-sm font-medium border transition-colors ${
+                          selectedSections.includes(s.id)
+                            ? 'bg-blue-600 text-white border-blue-600'
+                            : 'bg-white text-gray-700 border-gray-300 hover:border-blue-400'
+                        }`}>
+                        {s.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex gap-3">
+                  <button type="submit" disabled={saving}
+                    className="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 rounded-lg disabled:opacity-50">
+                    {saving ? 'Creating...' : 'Create Examiner'}
+                  </button>
+                  <button type="button" onClick={() => setShowForm(false)}
+                    className="text-sm text-gray-600 hover:text-gray-900 px-4 py-2">Cancel</button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
+            {examiners.length === 0 ? (
+              <div className="px-6 py-10 text-center text-gray-400 text-sm">No examiners yet.</div>
+            ) : (
+              <table className="w-full text-sm">
+                <thead className="bg-gray-50 border-b border-gray-200">
+                  <tr>
+                    <th className="text-left px-5 py-3 font-medium text-gray-600">Username</th>
+                    <th className="text-left px-5 py-3 font-medium text-gray-600">Sections</th>
+                    <th className="text-left px-5 py-3 font-medium text-gray-600">Created</th>
+                    <th className="px-5 py-3"></th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {examiners.map((ex) => (
+                    <tr key={ex.id}>
+                      <td className="px-5 py-3 font-medium text-gray-900">{ex.username}</td>
+                      <td className="px-5 py-3">
+                        <div className="flex flex-wrap gap-1">
+                          {ex.examiner_sections.length === 0 ? (
+                            <span className="text-gray-400 text-xs">None assigned</span>
+                          ) : (
+                            ex.examiner_sections.map((es) => (
+                              <span key={es.section_id}
+                                className="bg-blue-100 text-blue-700 text-xs font-medium px-2 py-0.5 rounded-full">
+                                {es.sections?.name}
+                              </span>
+                            ))
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-5 py-3 text-gray-400 text-xs">
+                        {new Date(ex.created_at).toLocaleDateString()}
+                      </td>
+                      <td className="px-5 py-3 text-right">
+                        <button onClick={() => deleteExaminer(ex.id, ex.username)}
+                          className="text-red-500 hover:text-red-700 text-xs font-medium">
+                          Delete
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

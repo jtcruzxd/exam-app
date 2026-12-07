@@ -1,0 +1,35 @@
+import { NextResponse } from 'next/server';
+import sql from '@/lib/db';
+import { getSession } from '@/lib/auth';
+
+export const dynamic = 'force-dynamic';
+
+export async function GET() {
+  const session = await getSession();
+  if (!session || session.role !== 'admin') return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+  // All registered students, joined with their section and their exam result (if any).
+  const rows = await sql`
+    SELECT
+      u.id,
+      u.username,
+      u.full_name,
+      u.created_at,
+      s.id   AS section_id,
+      s.name AS section_name,
+      r.score,
+      r.total_points,
+      r.submitted_at,
+      ea.started_at AS exam_started_at,
+      e.title AS exam_title
+    FROM app_users u
+    LEFT JOIN sections   s  ON s.id = u.section_id
+    LEFT JOIN results    r  ON r.student_id = u.id
+    LEFT JOIN exams      e  ON e.id = r.exam_id
+    LEFT JOIN exam_attempts ea ON ea.student_id = u.id
+    WHERE u.role = 'student'
+    ORDER BY u.created_at DESC
+  `;
+
+  return NextResponse.json(rows);
+}
