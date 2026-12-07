@@ -122,3 +122,26 @@ export async function GET(req: NextRequest) {
     exams: { title: r.exam_title },
   })));
 }
+
+export async function DELETE(req: NextRequest) {
+  const session = await getSession();
+  if (!session || session.role !== 'admin') return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+  const sectionId = req.nextUrl.searchParams.get('sectionId');
+
+  if (sectionId) {
+    // Clear all results for one section, plus their attempt rows.
+    const deleted = await sql`DELETE FROM results WHERE section_id = ${sectionId} RETURNING student_id, exam_id`;
+    for (const r of deleted) {
+      if (r.student_id) {
+        await sql`DELETE FROM exam_attempts WHERE student_id = ${r.student_id} AND exam_id = ${r.exam_id}`;
+      }
+    }
+    return NextResponse.json({ ok: true, deleted: deleted.length });
+  }
+
+  // Clear everything.
+  await sql`DELETE FROM exam_attempts`;
+  const deleted = await sql`DELETE FROM results RETURNING id`;
+  return NextResponse.json({ ok: true, deleted: deleted.length });
+}

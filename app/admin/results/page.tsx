@@ -23,6 +23,13 @@ export default function ResultsPage() {
   const [sections, setSections] = useState<Section[]>([]);
   const [filterSection, setFilterSection] = useState('');
   const [loading, setLoading] = useState(true);
+  const [deleting, setDeleting] = useState<string | null>(null); // result id being deleted
+  const [flash, setFlash] = useState('');
+
+  const showFlash = (msg: string) => {
+    setFlash(msg);
+    setTimeout(() => setFlash(''), 3000);
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -38,13 +45,50 @@ export default function ResultsPage() {
 
   useEffect(() => { load(); }, [load]);
 
+  async function deleteOne(id: string, name: string) {
+    if (!confirm(`Delete result for "${name}"? This also resets their attempt so they could retake if needed.`)) return;
+    setDeleting(id);
+    const res = await fetch(`/api/results/${id}`, { method: 'DELETE' });
+    if (res.ok) { showFlash('Result deleted.'); load(); }
+    setDeleting(null);
+  }
+
+  async function clearSection() {
+    const section = sections.find((s) => s.id === filterSection);
+    if (!confirm(`Clear ALL results for section "${section?.name}"? This cannot be undone.`)) return;
+    const res = await fetch(`/api/results?sectionId=${filterSection}`, { method: 'DELETE' });
+    const data = await res.json();
+    if (res.ok) { showFlash(`Cleared ${data.deleted} result(s) for ${section?.name}.`); load(); }
+  }
+
+  async function clearAll() {
+    if (!confirm('Clear ALL results for every section? This cannot be undone.')) return;
+    const res = await fetch('/api/results', { method: 'DELETE' });
+    const data = await res.json();
+    if (res.ok) { showFlash(`Cleared ${data.deleted} result(s).`); load(); }
+  }
+
   const avgScore = results.length > 0
     ? (results.reduce((s, r) => s + (r.score / r.total_points) * 100, 0) / results.length).toFixed(1)
     : null;
 
   return (
     <div className="max-w-5xl">
-      <h1 className="text-2xl font-bold text-gray-900 mb-6">Results</h1>
+      <div className="flex items-center justify-between mb-6">
+        <h1 className="text-2xl font-bold text-gray-900">Results</h1>
+        <button
+          onClick={clearAll}
+          className="border border-red-300 text-red-600 hover:bg-red-50 text-sm font-medium px-4 py-2 rounded-lg transition-colors"
+        >
+          Clear all results
+        </button>
+      </div>
+
+      {flash && (
+        <div className="bg-green-50 border border-green-200 text-green-700 text-sm px-4 py-2.5 rounded-lg mb-5">
+          {flash}
+        </div>
+      )}
 
       {/* Stats row */}
       <div className="grid grid-cols-3 gap-4 mb-6">
@@ -64,7 +108,7 @@ export default function ResultsPage() {
         </div>
       </div>
 
-      {/* Filter */}
+      {/* Filter + section clear */}
       <div className="flex items-center gap-3 mb-4">
         <label className="text-sm font-medium text-gray-700">Filter by section:</label>
         <select
@@ -77,6 +121,15 @@ export default function ResultsPage() {
             <option key={s.id} value={s.id}>{s.name}</option>
           ))}
         </select>
+
+        {filterSection && results.length > 0 && (
+          <button
+            onClick={clearSection}
+            className="text-sm text-red-500 hover:text-red-700 font-medium border border-red-200 hover:border-red-400 px-3 py-1.5 rounded-lg transition-colors"
+          >
+            Clear this section
+          </button>
+        )}
       </div>
 
       {/* Table */}
@@ -96,13 +149,14 @@ export default function ResultsPage() {
                 <th className="text-left px-5 py-3 font-medium text-gray-600">Score</th>
                 <th className="text-left px-5 py-3 font-medium text-gray-600">%</th>
                 <th className="text-left px-5 py-3 font-medium text-gray-600">Date</th>
+                <th className="px-5 py-3"></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
               {results.map((r) => {
                 const pct = Math.round((r.score / r.total_points) * 100);
                 return (
-                  <tr key={r.id}>
+                  <tr key={r.id} className={deleting === r.id ? 'opacity-40' : ''}>
                     <td className="px-5 py-3 font-medium text-gray-900">{r.student_name}</td>
                     <td className="px-5 py-3 text-gray-500 text-xs">{r.student_username ?? '—'}</td>
                     <td className="px-5 py-3 text-gray-600">{r.sections?.name ?? '—'}</td>
@@ -117,6 +171,15 @@ export default function ResultsPage() {
                     </td>
                     <td className="px-5 py-3 text-gray-400 text-xs">
                       {new Date(r.submitted_at).toLocaleString()}
+                    </td>
+                    <td className="px-5 py-3 text-right">
+                      <button
+                        onClick={() => deleteOne(r.id, r.student_name)}
+                        disabled={deleting === r.id}
+                        className="text-red-500 hover:text-red-700 disabled:opacity-40 text-xs font-medium"
+                      >
+                        Delete
+                      </button>
                     </td>
                   </tr>
                 );
