@@ -153,3 +153,17 @@ create trigger trg_settings_updated_at
 --  DONE. Next step: seed your admin user from the app's
 --  setup route or manually with a bcrypt hash.
 -- ============================================================
+
+
+-- ── 12. EXAM ATTEMPTS (server-backed 65-minute timer) ──────
+-- One row per student per exam, created when the student first opens the exam.
+-- The countdown is measured from started_at, so refreshes/re-logins don't reset it.
+create table if not exists exam_attempts (
+  student_id uuid not null references app_users(id) on delete cascade,
+  exam_id    uuid not null references exams(id) on delete cascade,
+  section_id uuid not null references sections(id) on delete cascade,
+  started_at timestamptz not null default now(),
+  primary key (student_id, exam_id)
+);
+
+create index if not exists idx_exam_attempts_student on exam_attempts(student_id);

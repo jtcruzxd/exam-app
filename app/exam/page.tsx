@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 
 interface Question {
@@ -17,6 +17,8 @@ interface ExamData {
   studentName: string;
   exam: { id: string; title: string; description: string | null };
   questions: Question[];
+  endsAt: string;
+  durationMinutes: number;
 }
 
 export default function ExamPage() {
@@ -25,6 +27,14 @@ export default function ExamPage() {
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<'loading' | 'taking' | 'submitting' | 'submitted' | 'done' | 'error'>('loading');
   const [errorMsg, setErrorMsg] = useState('');
+  const [expired, setExpired] = useState(false); // true if auto-submitted by timer
+  const [timeLeft, setTimeLeft] = useState<number | null>(null); // seconds remaining
+  const [submitLocked, setSubmitLocked] = useState(false);
+
+  // Always-current refs so the timer interval never fires with stale state.
+  const answersRef = useRef(answers);
+  answersRef.current = answers;
+  const submitExamRef = useRef<(auto: boolean) => Promise<void>>(async () => {});
 
   const loadExam = useCallback(async () => {
     try {
@@ -66,16 +76,44 @@ export default function ExamPage() {
     setAnswers((prev) => ({ ...prev, [questionId]: value }));
   }
 
-  async function handleSubmit() {
-    if (!examData) return;
+  // ── Countdown timer (server-backed: endsAt comes from the DB attempt row,
+  //    so refreshing or re-logging-in does not add time)
+  useEffect(() => {
+    if (!examData || status !== 'taking') return;
+    const endsAtMs = new Date(examData.endsAt).getTime();
 
-    // Check unanswered
-    const unanswered = examData.questions.filter((q) => !answers[q.id]?.trim());
-    if (unanswered.length > 0) {
-      const proceed = confirm(
-        `You have ${unanswered.length} unanswered question(s). Submit anyway? You cannot retake this exam.`
-      );
-      if (!proceed) return;
+    const tick = () => {
+      const remaining = Math.max(0, Math.round((endsAtMs - Date.now()) / 1000));
+      setTimeLeft(remaining);
+      if (remaining <= 0) {
+        clearInterval(interval);
+        // Time is up — auto-submit whatever has been answered.
+        submitExamRef.current(true);
+      }
+    };
+
+    tick();
+    const interval = setInterval(tick, 1000);
+    return () => clearInterval(interval);
+  }, [examData, status]);
+
+  async function submitExam(auto: boolean) {
+    if (!examData || submitLocked) return;
+    setSubmitLocked(true);
+
+    const currentAnswers = answersRef.current;
+
+    if (!auto) {
+      const unanswered = examData.questions.filter((q) => !currentAnswers[q.id]?.trim());
+      if (unanswered.length > 0) {
+        const proceed = confirm(
+          `You have ${unanswered.length} unanswered question(s). Submit anyway? You cannot retake this exam.`
+        );
+        if (!proceed) {
+          setSubmitLocked(false);
+          return;
+        }
+      }
     }
 
     setStatus('submitting');
@@ -86,7 +124,7 @@ export default function ExamPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           examId: examData.exam.id,
-          answers,
+          answers: currentAnswers,
         }),
       });
 
@@ -99,12 +137,20 @@ export default function ExamPage() {
       }
 
       // Score is intentionally NOT shown to students.
+      if (auto || data.expired) setExpired(true);
       setStatus('submitted');
     } catch {
       setErrorMsg('Network error during submission.');
       setStatus('error');
     }
   }
+
+  async function handleSubmit() {
+    await submitExam(false);
+  }
+
+  // Keep the timer's handle to the latest version of submitExam.
+  submitExamRef.current = submitExam;
 
   async function handleLogout() {
     await fetch('/api/auth/logout', { method: 'POST' });
@@ -177,14 +223,24 @@ export default function ExamPage() {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
         <div className="bg-white rounded-2xl shadow-sm border border-gray-200 p-8 max-w-sm w-full text-center">
-          <div className="w-14 h-14 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-4">
-            <svg className="w-8 h-8 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-            </svg>
+          <div className={`w-14 h-14 rounded-full flex items-center justify-center mx-auto mb-4 ${expired ? 'bg-amber-100' : 'bg-green-100'}`}>
+            {expired ? (
+              <svg className="w-8 h-8 text-amber-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+            ) : (
+              <svg className="w-8 h-8 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+              </svg>
+            )}
           </div>
-          <h2 className="text-lg font-semibold text-gray-900 mb-2">Exam submitted</h2>
+          <h2 className="text-lg font-semibold text-gray-900 mb-2">
+            {expired ? 'Time is up' : 'Exam submitted'}
+          </h2>
           <p className="text-gray-500 text-sm mb-6">
-            Thank you, your answers have been recorded. Your score will be released by the administrator.
+            {expired
+              ? 'The 65 minutes ran out, so your exam was submitted automatically with the answers you had entered. It has been recorded.'
+              : 'Thank you, your answers have been recorded. Your score will be released by the administrator.'}
           </p>
           <p className="text-xs text-gray-400 mb-6">This exam can only be taken once.</p>
           <button
@@ -204,9 +260,31 @@ export default function ExamPage() {
   const answeredCount = examData.questions.filter((q) => answers[q.id]?.trim()).length;
   const totalQ = examData.questions.length;
 
+  const minutesLeft = timeLeft !== null ? Math.floor(timeLeft / 60) : 0;
+  const secondsLeft = timeLeft !== null ? timeLeft % 60 : 0;
+  const timerDisplay = timeLeft !== null
+    ? `${String(minutesLeft).padStart(2, '0')}:${String(secondsLeft).padStart(2, '0')}`
+    : '--:--';
+  const urgent = timeLeft !== null && timeLeft <= 5 * 60;
+
   return (
     <main className="min-h-screen bg-gray-50 py-8 px-4">
       <div className="max-w-2xl mx-auto space-y-6">
+        {/* Sticky countdown */}
+        <div
+          className={`sticky top-0 z-10 rounded-2xl px-6 py-3 shadow-md flex items-center justify-between ${
+            urgent ? 'bg-red-600 text-white' : 'bg-blue-600 text-white'
+          }`}
+        >
+          <div className="flex items-center gap-2 text-sm">
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            <span className="font-medium">Time remaining</span>
+          </div>
+          <div className="font-mono text-2xl font-bold tabular-nums">{timerDisplay}</div>
+        </div>
+
         {/* Header */}
         <div className="bg-white rounded-2xl shadow-sm border border-gray-200 px-6 py-5">
           <div className="flex items-start justify-between gap-4">
@@ -218,7 +296,7 @@ export default function ExamPage() {
               <p className="text-sm text-gray-500 mt-1">
                 Section <strong>{examData.section}</strong> · {examData.studentName}
               </p>
-              <p className="text-xs text-gray-400 mt-1">You can only take this exam once. Answer carefully.</p>
+              <p className="text-xs text-gray-400 mt-1">You have {examData.durationMinutes} minutes. You can only take this exam once. Answer carefully.</p>
             </div>
             <div className="text-right flex-shrink-0">
               <div className="text-2xl font-bold text-blue-600">{answeredCount}</div>

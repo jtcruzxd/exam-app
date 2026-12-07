@@ -4,6 +4,8 @@ import { getSession } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
+const EXAM_DURATION_MINUTES = 65;
+
 export async function GET() {
   const session = await getSession();
   if (!session || session.role !== 'student' || !session.sectionId) {
@@ -25,6 +27,34 @@ export async function GET() {
   const attempts = await sql`SELECT id FROM results WHERE student_id = ${session.userId} AND exam_id = ${exam.id} LIMIT 1`;
   if (attempts.length > 0) {
     return NextResponse.json({ error: 'You have already taken this exam. Your submission has been recorded.' }, { status: 409 });
+  }
+
+  // Start (or resume) the server-backed timer. The row is created on first load;
+  // re-logging-in or refreshing does NOT reset the clock.
+  await sql`
+    INSERT INTO exam_attempts (student_id, exam_id, section_id)
+    VALUES (${session.userId}, ${exam.id}, ${section.id})
+    ON CONFLICT (student_id, exam_id) DO NOTHING
+  `;
+  const attemptRows = await sql`SELECT started_at FROM exam_attempts WHERE student_id = ${session.userId} AND exam_id = ${exam.id} LIMIT 1`;
+  const startedAt = new Date(attemptRows[0].started_at);
+  const endsAt = new Date(startedAt.getTime() + EXAM_DURATION_MINUTES * 60 * 1000);
+
+  // If the deadline already passed (e.g. the student closed the page and came back
+  // after time ran out), record an automatic submission with whatever we have.
+  if (Date.now() >= endsAt.getTime()) {
+    const questions = await sql`SELECT id, answer, points FROM questions WHERE exam_id = ${exam.id}`;
+    let totalPoints = 0;
+    for (const q of questions) totalPoints += q.points;
+    try {
+      await sql`
+        INSERT INTO results (student_name, section_id, exam_id, score, total_points, answers, student_id)
+        VALUES (${(session.fullName || session.username).trim()}, ${section.id}, ${exam.id}, 0, ${totalPoints}, '{}', ${session.userId})
+      `;
+    } catch {
+      // unique violation = already recorded; nothing to do
+    }
+    return NextResponse.json({ error: 'Time is up. Your exam was submitted automatically and has been recorded.' }, { status: 409 });
   }
 
   const questions = await sql`
@@ -50,5 +80,7 @@ export async function GET() {
     studentName: session.fullName || session.username,
     exam,
     questions: shuffled,
+    endsAt: endsAt.toISOString(),
+    durationMinutes: EXAM_DURATION_MINUTES,
   });
 }

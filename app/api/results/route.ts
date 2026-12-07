@@ -4,6 +4,14 @@ import { getSession } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
+const EXAM_DURATION_MINUTES = 65;
+const SUBMIT_GRACE_SECONDS = 60;
+
+/** Key-insensitive comparison: case, leading/trailing and repeated whitespace don't matter. */
+function normalizeAnswer(value: unknown): string {
+  return (value ?? '').toString().trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
 export async function POST(req: NextRequest) {
   const session = await getSession();
   if (!session || session.role !== 'student' || !session.sectionId) {
@@ -25,21 +33,41 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'You have already taken this exam.' }, { status: 409 });
   }
 
+  // Make sure an attempt start exists (it's created when the exam is first opened),
+  // then enforce the 65-minute deadline. A small grace window covers the auto-submit
+  // arriving moments after the countdown hits zero.
+  await sql`
+    INSERT INTO exam_attempts (student_id, exam_id, section_id)
+    VALUES (${session.userId}, ${examId}, ${session.sectionId})
+    ON CONFLICT (student_id, exam_id) DO NOTHING
+  `;
+  const attemptRows = await sql`SELECT started_at FROM exam_attempts WHERE student_id = ${session.userId} AND exam_id = ${examId} LIMIT 1`;
+  const deadline = new Date(new Date(attemptRows[0].started_at).getTime() + EXAM_DURATION_MINUTES * 60 * 1000 + SUBMIT_GRACE_SECONDS * 1000);
+
   const questions = await sql`SELECT id, question_text, question_type, answer, points FROM questions WHERE exam_id = ${examId}`;
+
+  let effectiveAnswers = answers;
+  let timeExpired = false;
+
+  if (Date.now() > deadline.getTime()) {
+    // Too late — the timer already ran out well before this submission.
+    // Record the exam as an expired automatic submission (no answers credited).
+    effectiveAnswers = {};
+    timeExpired = true;
+  }
 
   let score = 0;
   let totalPoints = 0;
   for (const q of questions) {
     totalPoints += q.points;
-    const studentAnswer: string = (answers[q.id] ?? '').toString().trim();
-    const correct = studentAnswer.toLowerCase() === q.answer.toLowerCase();
+    const correct = normalizeAnswer(effectiveAnswers[q.id]) === normalizeAnswer(q.answer);
     if (correct) score += q.points;
   }
 
   try {
     await sql`
       INSERT INTO results (student_name, section_id, exam_id, score, total_points, answers, student_id)
-      VALUES (${(session.fullName || session.username).trim()}, ${session.sectionId}, ${examId}, ${score}, ${totalPoints}, ${JSON.stringify(answers)}, ${session.userId})
+      VALUES (${(session.fullName || session.username).trim()}, ${session.sectionId}, ${examId}, ${score}, ${totalPoints}, ${JSON.stringify(effectiveAnswers)}, ${session.userId})
     `;
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -50,6 +78,9 @@ export async function POST(req: NextRequest) {
   }
 
   // Intentionally NO score in the response — scores are visible to admins only.
+  if (timeExpired) {
+    return NextResponse.json({ ok: true, expired: true });
+  }
   return NextResponse.json({ ok: true });
 }
 

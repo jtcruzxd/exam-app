@@ -18,6 +18,7 @@ type Mode = 'register' | 'login';
 export default function LandingPage() {
   const router = useRouter();
   const [mode, setMode] = useState<Mode>('register');
+  const [success, setSuccess] = useState('');
   const [settings, setSettings] = useState<Settings>({
     site_title: 'Examination System',
     site_description: 'Register with your name and section to take your exam.',
@@ -67,6 +68,7 @@ export default function LandingPage() {
   function switchMode(next: Mode) {
     setMode(next);
     setError('');
+    setSuccess('');
   }
 
   async function handleRegister(e: FormEvent) {
@@ -112,8 +114,15 @@ export default function LandingPage() {
         setLoading(false);
         return;
       }
-      // Registered and logged in — off to the exam
-      router.push('/exam');
+      // Registered — but do NOT start the exam. The countdown starts at login.
+      setPassword('');
+      setConfirmPassword('');
+      setSuccess(
+        `You're registered, ${data.username}! Your section is ${data.section}. ` +
+        'Log in below when you are ready — the 65-minute timer starts the moment you log in.'
+      );
+      setMode('login');
+      setLoading(false);
     } catch {
       setError('Network error. Please try again.');
       setLoading(false);
@@ -348,6 +357,12 @@ export default function LandingPage() {
                   />
                 </div>
 
+                {success && (
+                  <div className="bg-green-50 border border-green-200 text-green-700 text-sm px-4 py-2.5 rounded-lg">
+                    {success}
+                  </div>
+                )}
+
                 {error && (
                   <div className="bg-red-50 border border-red-200 text-red-700 text-sm px-4 py-2.5 rounded-lg">
                     {error}
@@ -359,7 +374,7 @@ export default function LandingPage() {
                   disabled={loading}
                   className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-60 disabled:cursor-not-allowed text-white font-semibold py-3 px-4 rounded-lg text-sm transition-colors"
                 >
-                  {loading ? 'Signing in…' : 'Log in & Take Exam'}
+                  {loading ? 'Signing in…' : 'Log in & Start Exam'}
                 </button>
 
                 <p className="text-center text-xs text-gray-400">

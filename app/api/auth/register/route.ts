@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import sql from '@/lib/db';
 import { hashPassword } from '@/lib/password';
-import { createSession } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -25,22 +24,14 @@ export async function POST(req: NextRequest) {
 
     const passwordHash = await hashPassword(password);
 
-    const rows = await sql`
+    await sql`
       INSERT INTO app_users (username, password_hash, role, full_name, section_id)
       VALUES (${uname}, ${passwordHash}, 'student', ${fullName.trim()}, ${section.id})
-      RETURNING id, username, full_name, section_id
     `;
-    const student = rows[0];
 
-    await createSession({
-      userId: student.id,
-      username: student.username,
-      role: 'student',
-      sectionId: student.section_id,
-      fullName: student.full_name,
-    });
-
-    return NextResponse.json({ role: 'student', section: section.name }, { status: 201 });
+    // No auto-login: the student signs in when they are ready to start
+    // (the 65-minute countdown begins at login).
+    return NextResponse.json({ role: 'student', section: section.name, username: uname }, { status: 201 });
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
     if (msg.includes('unique')) return NextResponse.json({ error: 'Username is already taken.' }, { status: 409 });
