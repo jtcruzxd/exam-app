@@ -13,6 +13,7 @@ create table if not exists settings (
   id          int primary key default 1 check (id = 1),  -- single-row table
   site_title  text not null default 'Examination System',
   site_description text not null default 'Please select your section and enter your name to begin.',
+  mock_exam_mode boolean not null default false,         -- when true: unlimited retakes + scores visible
   updated_at  timestamptz not null default now()
 );
 

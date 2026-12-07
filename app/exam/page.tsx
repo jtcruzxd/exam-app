@@ -19,6 +19,23 @@ interface ExamData {
   questions: Question[];
   endsAt: string;
   durationMinutes: number;
+  mockMode: boolean;
+}
+
+interface BreakdownItem {
+  questionId: string;
+  questionText: string;
+  correct: boolean;
+  correctAnswer: string;
+  studentAnswer: string;
+  points: number;
+  earned: number;
+}
+
+interface MockResult {
+  score: number;
+  totalPoints: number;
+  breakdown: BreakdownItem[];
 }
 
 export default function ExamPage() {
@@ -27,9 +44,10 @@ export default function ExamPage() {
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<'loading' | 'taking' | 'submitting' | 'submitted' | 'done' | 'error'>('loading');
   const [errorMsg, setErrorMsg] = useState('');
-  const [expired, setExpired] = useState(false); // true if auto-submitted by timer
-  const [timeLeft, setTimeLeft] = useState<number | null>(null); // seconds remaining
+  const [expired, setExpired] = useState(false);
+  const [timeLeft, setTimeLeft] = useState<number | null>(null);
   const [submitLocked, setSubmitLocked] = useState(false);
+  const [mockResult, setMockResult] = useState<MockResult | null>(null);
 
   // Always-current refs so the timer interval never fires with stale state.
   const answersRef = useRef(answers);
@@ -136,7 +154,11 @@ export default function ExamPage() {
         return;
       }
 
-      // Score is intentionally NOT shown to students.
+      if (data.mockMode) {
+        setMockResult({ score: data.score, totalPoints: data.totalPoints, breakdown: data.breakdown });
+        setStatus('submitted');
+        return;
+      }
       if (auto || data.expired) setExpired(true);
       setStatus('submitted');
     } catch {
@@ -218,8 +240,91 @@ export default function ExamPage() {
     );
   }
 
-  // ── Submitted (score hidden from student)
+  // ── Submitted
   if (status === 'submitted') {
+    // ── Mock mode: show score + full breakdown + retake button
+    if (mockResult) {
+      const pct = Math.round((mockResult.score / mockResult.totalPoints) * 100);
+      const passed = pct >= 75;
+      return (
+        <main className="min-h-screen bg-gray-50 py-10 px-4">
+          <div className="max-w-2xl mx-auto space-y-6">
+            {/* Mock mode banner */}
+            <div className="bg-amber-50 border border-amber-300 rounded-2xl px-5 py-3 flex items-center gap-3">
+              <svg className="w-5 h-5 text-amber-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01M12 3a9 9 0 110 18A9 9 0 0112 3z" />
+              </svg>
+              <p className="text-sm text-amber-700 font-medium">Mock Exam Mode — scores and answers are visible. You can retake this exam.</p>
+            </div>
+
+            {/* Score card */}
+            <div className={`rounded-2xl p-8 text-center text-white ${passed ? 'bg-green-600' : 'bg-red-500'}`}>
+              <div className="text-5xl font-bold mb-1">{pct}%</div>
+              <div className="text-lg font-medium opacity-90">{mockResult.score} / {mockResult.totalPoints} points</div>
+              <div className="text-sm opacity-75 mt-2">{passed ? '🎉 Passed' : '📝 Keep practicing'}</div>
+            </div>
+
+            {/* Breakdown */}
+            <div className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
+              <div className="px-6 py-4 border-b border-gray-100">
+                <h2 className="font-semibold text-gray-900">Answer Review</h2>
+              </div>
+              <div className="divide-y divide-gray-100">
+                {mockResult.breakdown.map((item, idx) => (
+                  <div key={item.questionId} className="px-6 py-4">
+                    <div className="flex items-start gap-3">
+                      <span className={`flex-shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold mt-0.5 ${item.correct ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
+                        {item.correct ? '✓' : '✗'}
+                      </span>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm text-gray-800 font-medium mb-1">{idx + 1}. {item.questionText}</p>
+                        <div className="text-xs space-y-0.5">
+                          <p className="text-gray-500">
+                            Your answer:{' '}
+                            <span className={item.correct ? 'text-green-700 font-medium' : 'text-red-600 font-medium'}>
+                              {item.studentAnswer || '(no answer)'}
+                            </span>
+                          </p>
+                          {!item.correct && (
+                            <p className="text-gray-500">
+                              Correct answer:{' '}
+                              <span className="text-green-700 font-medium">{item.correctAnswer}</span>
+                            </p>
+                          )}
+                        </div>
+                        <p className="text-xs text-gray-400 mt-1">{item.earned}/{item.points} pt{item.points !== 1 ? 's' : ''}</p>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex gap-3">
+              <button
+                onClick={() => {
+                  setMockResult(null);
+                  setAnswers({});
+                  setSubmitLocked(false);
+                  setStatus('loading');
+                }}
+                className="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-medium py-3 rounded-xl text-sm transition-colors"
+              >
+                Retake Exam
+              </button>
+              <button
+                onClick={handleLogout}
+                className="px-6 border border-gray-200 hover:border-gray-300 text-gray-600 font-medium py-3 rounded-xl text-sm transition-colors"
+              >
+                Log out
+              </button>
+            </div>
+          </div>
+        </main>
+      );
+    }
+
+    // ── Normal mode: score hidden
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
         <div className="bg-white rounded-2xl shadow-sm border border-gray-200 p-8 max-w-sm w-full text-center">
@@ -243,10 +348,7 @@ export default function ExamPage() {
               : 'Thank you, your answers have been recorded. Your score will be released by the administrator.'}
           </p>
           <p className="text-xs text-gray-400 mb-6">This exam can only be taken once.</p>
-          <button
-            onClick={handleLogout}
-            className="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-6 py-2.5 rounded-lg"
-          >
+          <button onClick={handleLogout} className="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-6 py-2.5 rounded-lg">
             Log out
           </button>
         </div>
@@ -270,6 +372,18 @@ export default function ExamPage() {
   return (
     <main className="min-h-screen bg-gray-50 py-8 px-4">
       <div className="max-w-2xl mx-auto space-y-6">
+        {/* Mock mode banner */}
+        {examData.mockMode && (
+          <div className="bg-amber-50 border border-amber-300 rounded-2xl px-5 py-3 flex items-center gap-3">
+            <svg className="w-5 h-5 text-amber-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01M12 3a9 9 0 110 18A9 9 0 0112 3z" />
+            </svg>
+            <p className="text-sm text-amber-700 font-medium">
+              Mock Exam Mode — correct answers will be shown after submission. Retakes are allowed.
+            </p>
+          </div>
+        )}
+
         {/* Sticky countdown */}
         <div
           className={`sticky top-0 z-10 rounded-2xl px-6 py-3 shadow-md flex items-center justify-between ${

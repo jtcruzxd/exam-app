@@ -23,19 +23,23 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Missing required fields.' }, { status: 400 });
   }
 
+  // Check mock mode.
+  const settingsRows = await sql`SELECT mock_exam_mode FROM settings WHERE id = 1 LIMIT 1`;
+  const mockMode: boolean = settingsRows[0]?.mock_exam_mode ?? false;
+
   // The exam must be the one assigned to the student's section.
   const assignment = await sql`SELECT exam_id FROM section_exam WHERE section_id = ${session.sectionId} AND exam_id = ${examId} LIMIT 1`;
   if (assignment.length === 0) return NextResponse.json({ error: 'Invalid exam for your section.' }, { status: 400 });
 
-  // One attempt only.
-  const attempts = await sql`SELECT id FROM results WHERE student_id = ${session.userId} AND exam_id = ${examId} LIMIT 1`;
-  if (attempts.length > 0) {
-    return NextResponse.json({ error: 'You have already taken this exam.' }, { status: 409 });
+  if (!mockMode) {
+    // One attempt only in normal mode.
+    const attempts = await sql`SELECT id FROM results WHERE student_id = ${session.userId} AND exam_id = ${examId} LIMIT 1`;
+    if (attempts.length > 0) {
+      return NextResponse.json({ error: 'You have already taken this exam.' }, { status: 409 });
+    }
   }
 
-  // Make sure an attempt start exists (it's created when the exam is first opened),
-  // then enforce the 65-minute deadline. A small grace window covers the auto-submit
-  // arriving moments after the countdown hits zero.
+  // Make sure an attempt start exists, then enforce the deadline (normal mode only).
   await sql`
     INSERT INTO exam_attempts (student_id, exam_id, section_id)
     VALUES (${session.userId}, ${examId}, ${session.sectionId})
@@ -49,19 +53,31 @@ export async function POST(req: NextRequest) {
   let effectiveAnswers = answers;
   let timeExpired = false;
 
-  if (Date.now() > deadline.getTime()) {
-    // Too late — the timer already ran out well before this submission.
-    // Record the exam as an expired automatic submission (no answers credited).
+  if (!mockMode && Date.now() > deadline.getTime()) {
     effectiveAnswers = {};
     timeExpired = true;
   }
 
   let score = 0;
   let totalPoints = 0;
-  for (const q of questions) {
+  const breakdown = questions.map((q) => {
     totalPoints += q.points;
     const correct = normalizeAnswer(effectiveAnswers[q.id]) === normalizeAnswer(q.answer);
     if (correct) score += q.points;
+    return {
+      questionId: q.id,
+      questionText: q.question_text,
+      correct,
+      correctAnswer: q.answer,
+      studentAnswer: (effectiveAnswers[q.id] ?? '').toString().trim(),
+      points: q.points,
+      earned: correct ? q.points : 0,
+    };
+  });
+
+  if (mockMode) {
+    // In mock mode: delete any previous result so the student can submit again.
+    await sql`DELETE FROM results WHERE student_id = ${session.userId} AND exam_id = ${examId}`;
   }
 
   try {
@@ -77,7 +93,16 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Submission failed. Please try again.' }, { status: 500 });
   }
 
-  // Intentionally NO score in the response — scores are visible to admins only.
+  // Also clear the attempt row in mock mode so the timer resets on next visit.
+  if (mockMode) {
+    await sql`DELETE FROM exam_attempts WHERE student_id = ${session.userId} AND exam_id = ${examId}`;
+  }
+
+  if (mockMode) {
+    // Mock mode: show the full breakdown with correct answers and score.
+    return NextResponse.json({ ok: true, mockMode: true, score, totalPoints, breakdown });
+  }
+
   if (timeExpired) {
     return NextResponse.json({ ok: true, expired: true });
   }

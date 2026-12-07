@@ -12,6 +12,10 @@ export async function GET() {
     return NextResponse.json({ error: 'You must be registered and logged in to take the exam.' }, { status: 401 });
   }
 
+  // Check mock mode first — it affects attempt limits and score visibility.
+  const settingsRows = await sql`SELECT mock_exam_mode FROM settings WHERE id = 1 LIMIT 1`;
+  const mockMode: boolean = settingsRows[0]?.mock_exam_mode ?? false;
+
   const sections = await sql`SELECT id, name FROM sections WHERE id = ${session.sectionId} LIMIT 1`;
   if (sections.length === 0) return NextResponse.json({ error: 'Your section no longer exists. Please contact the admin.' }, { status: 404 });
   const section = sections[0];
@@ -23,14 +27,19 @@ export async function GET() {
   if (exams.length === 0) return NextResponse.json({ error: 'Exam not found.' }, { status: 404 });
   const exam = exams[0];
 
-  // One attempt only — if a result already exists for this student + exam, block access.
-  const attempts = await sql`SELECT id FROM results WHERE student_id = ${session.userId} AND exam_id = ${exam.id} LIMIT 1`;
-  if (attempts.length > 0) {
-    return NextResponse.json({ error: 'You have already taken this exam. Your submission has been recorded.' }, { status: 409 });
+  // In mock mode: unlimited retakes — skip the previous-result check and clear any
+  // stale attempt row so the timer resets each time.
+  if (mockMode) {
+    await sql`DELETE FROM exam_attempts WHERE student_id = ${session.userId} AND exam_id = ${exam.id}`;
+  } else {
+    // One attempt only — if a result already exists for this student + exam, block access.
+    const prevResults = await sql`SELECT id FROM results WHERE student_id = ${session.userId} AND exam_id = ${exam.id} LIMIT 1`;
+    if (prevResults.length > 0) {
+      return NextResponse.json({ error: 'You have already taken this exam. Your submission has been recorded.' }, { status: 409 });
+    }
   }
 
-  // Start (or resume) the server-backed timer. The row is created on first load;
-  // re-logging-in or refreshing does NOT reset the clock.
+  // Start (or resume) the server-backed timer.
   await sql`
     INSERT INTO exam_attempts (student_id, exam_id, section_id)
     VALUES (${session.userId}, ${exam.id}, ${section.id})
@@ -40,9 +49,8 @@ export async function GET() {
   const startedAt = new Date(attemptRows[0].started_at);
   const endsAt = new Date(startedAt.getTime() + EXAM_DURATION_MINUTES * 60 * 1000);
 
-  // If the deadline already passed (e.g. the student closed the page and came back
-  // after time ran out), record an automatic submission with whatever we have.
-  if (Date.now() >= endsAt.getTime()) {
+  // If the deadline already passed, record automatic submission (non-mock only).
+  if (!mockMode && Date.now() >= endsAt.getTime()) {
     const questions = await sql`SELECT id, answer, points FROM questions WHERE exam_id = ${exam.id}`;
     let totalPoints = 0;
     for (const q of questions) totalPoints += q.points;
@@ -51,9 +59,7 @@ export async function GET() {
         INSERT INTO results (student_name, section_id, exam_id, score, total_points, answers, student_id)
         VALUES (${(session.fullName || session.username).trim()}, ${section.id}, ${exam.id}, 0, ${totalPoints}, '{}', ${session.userId})
       `;
-    } catch {
-      // unique violation = already recorded; nothing to do
-    }
+    } catch { /* duplicate = already recorded */ }
     return NextResponse.json({ error: 'Time is up. Your exam was submitted automatically and has been recorded.' }, { status: 409 });
   }
 
@@ -82,5 +88,6 @@ export async function GET() {
     questions: shuffled,
     endsAt: endsAt.toISOString(),
     durationMinutes: EXAM_DURATION_MINUTES,
+    mockMode,
   });
 }
