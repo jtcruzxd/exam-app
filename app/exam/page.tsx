@@ -14,65 +14,53 @@ interface Question {
 interface ExamData {
   section: string;
   sectionId: string;
+  studentName: string;
   exam: { id: string; title: string; description: string | null };
   questions: Question[];
-}
-
-interface BreakdownItem {
-  questionId: string;
-  questionText: string;
-  correct: boolean;
-  correctAnswer: string;
-  studentAnswer: string;
-  points: number;
-  earned: number;
-}
-
-interface ResultData {
-  score: number;
-  totalPoints: number;
-  breakdown: BreakdownItem[];
 }
 
 export default function ExamPage() {
   const router = useRouter();
   const [examData, setExamData] = useState<ExamData | null>(null);
   const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [status, setStatus] = useState<'loading' | 'taking' | 'submitting' | 'results' | 'error'>('loading');
+  const [status, setStatus] = useState<'loading' | 'taking' | 'submitting' | 'submitted' | 'done' | 'error'>('loading');
   const [errorMsg, setErrorMsg] = useState('');
-  const [result, setResult] = useState<ResultData | null>(null);
-  const [studentName, setStudentName] = useState('');
 
-  const loadExam = useCallback(async (section: string) => {
+  const loadExam = useCallback(async () => {
     try {
-      const res = await fetch(`/api/exam?section=${encodeURIComponent(section)}`);
+      const res = await fetch('/api/exam');
+      const data = await res.json();
+
+      if (res.status === 401) {
+        // Not logged in (or session expired) — back to registration
+        router.replace('/');
+        return;
+      }
+
+      if (res.status === 409) {
+        // Already taken the exam — one attempt only
+        setErrorMsg(data.error || 'You have already taken this exam.');
+        setStatus('done');
+        return;
+      }
+
       if (!res.ok) {
-        const d = await res.json();
-        setErrorMsg(d.error || 'Could not load exam.');
+        setErrorMsg(data.error || 'Could not load exam.');
         setStatus('error');
         return;
       }
-      const data: ExamData = await res.json();
+
       setExamData(data);
       setStatus('taking');
     } catch {
       setErrorMsg('Network error. Please refresh.');
       setStatus('error');
     }
-  }, []);
+  }, [router]);
 
   useEffect(() => {
-    const name = sessionStorage.getItem('student_name');
-    const section = sessionStorage.getItem('student_section');
-
-    if (!name || !section) {
-      router.replace('/');
-      return;
-    }
-
-    setStudentName(name);
-    loadExam(section);
-  }, [loadExam, router]);
+    loadExam();
+  }, [loadExam]);
 
   function setAnswer(questionId: string, value: string) {
     setAnswers((prev) => ({ ...prev, [questionId]: value }));
@@ -85,7 +73,7 @@ export default function ExamPage() {
     const unanswered = examData.questions.filter((q) => !answers[q.id]?.trim());
     if (unanswered.length > 0) {
       const proceed = confirm(
-        `You have ${unanswered.length} unanswered question(s). Submit anyway?`
+        `You have ${unanswered.length} unanswered question(s). Submit anyway? You cannot retake this exam.`
       );
       if (!proceed) return;
     }
@@ -97,8 +85,6 @@ export default function ExamPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          studentName,
-          sectionId: examData.sectionId,
           examId: examData.exam.id,
           answers,
         }),
@@ -112,16 +98,17 @@ export default function ExamPage() {
         return;
       }
 
-      // Clear session storage after successful submission
-      sessionStorage.removeItem('student_name');
-      sessionStorage.removeItem('student_section');
-
-      setResult(data);
-      setStatus('results');
+      // Score is intentionally NOT shown to students.
+      setStatus('submitted');
     } catch {
       setErrorMsg('Network error during submission.');
       setStatus('error');
     }
+  }
+
+  async function handleLogout() {
+    await fetch('/api/auth/logout', { method: 'POST' });
+    router.push('/');
   }
 
   // ── Loading
@@ -159,73 +146,55 @@ export default function ExamPage() {
     );
   }
 
-  // ── Results
-  if (status === 'results' && result) {
-    const pct = Math.round((result.score / result.totalPoints) * 100);
-    const passed = pct >= 75;
-
+  // ── Already taken (no retakes, no score shown)
+  if (status === 'done') {
     return (
-      <main className="min-h-screen bg-gray-50 py-10 px-4">
-        <div className="max-w-2xl mx-auto space-y-6">
-          {/* Score card */}
-          <div className={`rounded-2xl p-8 text-center text-white ${passed ? 'bg-green-600' : 'bg-red-500'}`}>
-            <div className="text-5xl font-bold mb-1">{pct}%</div>
-            <div className="text-lg font-medium opacity-90">
-              {result.score} / {result.totalPoints} points
-            </div>
-            <div className="text-sm opacity-75 mt-2">
-              {passed ? '🎉 Passed' : '📝 Keep practicing'}
-            </div>
+      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
+        <div className="bg-white rounded-2xl shadow-sm border border-gray-200 p-8 max-w-sm w-full text-center">
+          <div className="w-12 h-12 bg-blue-100 rounded-full flex items-center justify-center mx-auto mb-4">
+            <svg className="w-6 h-6 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
           </div>
-
-          {/* Breakdown */}
-          <div className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
-            <div className="px-6 py-4 border-b border-gray-100">
-              <h2 className="font-semibold text-gray-900">Answer Review</h2>
-            </div>
-            <div className="divide-y divide-gray-100">
-              {result.breakdown.map((item, idx) => (
-                <div key={item.questionId} className="px-6 py-4">
-                  <div className="flex items-start gap-3">
-                    <span className={`flex-shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold mt-0.5 ${item.correct ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
-                      {item.correct ? '✓' : '✗'}
-                    </span>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm text-gray-800 font-medium mb-1">
-                        {idx + 1}. {item.questionText}
-                      </p>
-                      <div className="text-xs space-y-0.5">
-                        <p className="text-gray-500">
-                          Your answer:{' '}
-                          <span className={item.correct ? 'text-green-700 font-medium' : 'text-red-600 font-medium'}>
-                            {item.studentAnswer || '(no answer)'}
-                          </span>
-                        </p>
-                        {!item.correct && (
-                          <p className="text-gray-500">
-                            Correct answer:{' '}
-                            <span className="text-green-700 font-medium">{item.correctAnswer}</span>
-                          </p>
-                        )}
-                      </div>
-                      <p className="text-xs text-gray-400 mt-1">
-                        {item.earned}/{item.points} pt{item.points !== 1 ? 's' : ''}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
+          <h2 className="text-lg font-semibold text-gray-900 mb-2">Exam already completed</h2>
+          <p className="text-gray-500 text-sm mb-6">
+            {errorMsg || 'You have already taken this exam. Your submission has been recorded.'}
+          </p>
+          <p className="text-xs text-gray-400 mb-6">Retakes are not allowed. Scores are handled by the administrator.</p>
           <button
-            onClick={() => router.push('/')}
-            className="w-full bg-blue-600 hover:bg-blue-700 text-white font-medium py-3 rounded-xl text-sm transition-colors"
+            onClick={handleLogout}
+            className="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-6 py-2.5 rounded-lg"
           >
-            Back to Home
+            Log out
           </button>
         </div>
-      </main>
+      </div>
+    );
+  }
+
+  // ── Submitted (score hidden from student)
+  if (status === 'submitted') {
+    return (
+      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
+        <div className="bg-white rounded-2xl shadow-sm border border-gray-200 p-8 max-w-sm w-full text-center">
+          <div className="w-14 h-14 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-4">
+            <svg className="w-8 h-8 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+            </svg>
+          </div>
+          <h2 className="text-lg font-semibold text-gray-900 mb-2">Exam submitted</h2>
+          <p className="text-gray-500 text-sm mb-6">
+            Thank you, your answers have been recorded. Your score will be released by the administrator.
+          </p>
+          <p className="text-xs text-gray-400 mb-6">This exam can only be taken once.</p>
+          <button
+            onClick={handleLogout}
+            className="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-6 py-2.5 rounded-lg"
+          >
+            Log out
+          </button>
+        </div>
+      </div>
     );
   }
 
@@ -247,8 +216,9 @@ export default function ExamPage() {
                 <p className="text-sm text-gray-500 mt-0.5">{examData.exam.description}</p>
               )}
               <p className="text-sm text-gray-500 mt-1">
-                Section <strong>{examData.section}</strong> · {studentName}
+                Section <strong>{examData.section}</strong> · {examData.studentName}
               </p>
+              <p className="text-xs text-gray-400 mt-1">You can only take this exam once. Answer carefully.</p>
             </div>
             <div className="text-right flex-shrink-0">
               <div className="text-2xl font-bold text-blue-600">{answeredCount}</div>
@@ -359,6 +329,9 @@ export default function ExamPage() {
           >
             {status === 'submitting' ? 'Submitting…' : 'Submit Exam'}
           </button>
+          <p className="text-xs text-gray-400 mt-3 text-center">
+            Once submitted, you cannot retake this exam.
+          </p>
         </div>
       </div>
     </main>

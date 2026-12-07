@@ -32,6 +32,8 @@ export default function LoginForm() {
 
       if (data.role === 'admin') {
         router.push('/admin');
+      } else if (data.role === 'student') {
+        router.push('/exam');
       } else {
         router.push('/examiner');
       }

@@ -5,6 +5,7 @@ import { useState, useEffect, useCallback } from 'react';
 interface Result {
   id: string;
   student_name: string;
+  student_username: string | null;
   score: number;
   total_points: number;
   submitted_at: string;
@@ -89,6 +90,7 @@ export default function ResultsPage() {
             <thead className="bg-gray-50 border-b border-gray-200">
               <tr>
                 <th className="text-left px-5 py-3 font-medium text-gray-600">Student</th>
+                <th className="text-left px-5 py-3 font-medium text-gray-600">Username</th>
                 <th className="text-left px-5 py-3 font-medium text-gray-600">Section</th>
                 <th className="text-left px-5 py-3 font-medium text-gray-600">Exam</th>
                 <th className="text-left px-5 py-3 font-medium text-gray-600">Score</th>
@@ -102,6 +104,7 @@ export default function ResultsPage() {
                 return (
                   <tr key={r.id}>
                     <td className="px-5 py-3 font-medium text-gray-900">{r.student_name}</td>
+                    <td className="px-5 py-3 text-gray-500 text-xs">{r.student_username ?? '—'}</td>
                     <td className="px-5 py-3 text-gray-600">{r.sections?.name ?? '—'}</td>
                     <td className="px-5 py-3 text-gray-600">{r.exams?.title ?? '—'}</td>
                     <td className="px-5 py-3 text-gray-600">{r.score}/{r.total_points}</td>

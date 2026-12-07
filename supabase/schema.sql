@@ -81,7 +81,9 @@ create table if not exists app_users (
   id           uuid primary key default gen_random_uuid(),
   username     text not null unique,
   password_hash text not null,
-  role         text not null check (role in ('admin', 'examiner')),
+  role         text not null check (role in ('admin', 'examiner', 'student')),
+  full_name    text,                              -- students: display name
+  section_id   uuid references sections(id) on delete set null,  -- students: their section
   created_at   timestamptz not null default now()
 );
 
@@ -103,11 +105,16 @@ create table if not exists results (
   score          int not null,
   total_points   int not null,
   answers        jsonb not null,   -- { question_id: student_answer, ... }
-  submitted_at   timestamptz not null default now()
+  submitted_at   timestamptz not null default now(),
+  student_id     uuid references app_users(id) on delete set null  -- the registered student who submitted
 );
 
 create index if not exists idx_results_section_id on results(section_id);
 create index if not exists idx_results_exam_id    on results(exam_id);
+create index if not exists idx_results_student_id on results(student_id);
+
+-- one attempt per student per exam (null = legacy anonymous submissions)
+create unique index if not exists uq_results_student_exam on results(student_id, exam_id);
 
 
 -- ── 10. ROW LEVEL SECURITY ──────────────────────────────────

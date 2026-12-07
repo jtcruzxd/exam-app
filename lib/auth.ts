@@ -8,7 +8,11 @@ const EXPIRES_IN = '8h';
 export type SessionPayload = {
   userId: string;
   username: string;
-  role: 'admin' | 'examiner';
+  role: 'admin' | 'examiner' | 'student';
+  /** Students only: their assigned section (uuid). */
+  sectionId?: string;
+  /** Students only: display name. */
+  fullName?: string;
 };
 
 /** Create a signed JWT and set it as an HttpOnly cookie. */
