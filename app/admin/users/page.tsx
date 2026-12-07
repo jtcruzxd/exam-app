@@ -22,11 +22,13 @@ interface Student {
   created_at: string;
   section_id: string | null;
   section_name: string | null;
+  result_id: string | null;
   score: number | null;
   total_points: number | null;
   submitted_at: string | null;
   exam_started_at: string | null;
   exam_title: string | null;
+  violations: number | null;
 }
 
 interface Section {
@@ -39,7 +41,7 @@ type Tab = 'examiners' | 'students';
 export default function UsersPage() {
   const [tab, setTab] = useState<Tab>('students');
 
-  // ── Examiners state ────────────────────────────────────────
+  // ── Examiners state ───────────────────────────────────────
   const [examiners, setExaminers] = useState<Examiner[]>([]);
   const [sections, setSections] = useState<Section[]>([]);
   const [showForm, setShowForm] = useState(false);
@@ -48,11 +50,12 @@ export default function UsersPage() {
   const [selectedSections, setSelectedSections] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
 
-  // ── Students state ─────────────────────────────────────────
+  // ── Students state ────────────────────────────────────────
   const [students, setStudents] = useState<Student[]>([]);
   const [studentFilter, setStudentFilter] = useState('');
+  const [resetting, setResetting] = useState<string | null>(null);
 
-  // ── Shared ─────────────────────────────────────────────────
+  // ── Shared ────────────────────────────────────────────────
   const [success, setSuccess] = useState('');
   const [error, setError] = useState('');
 
@@ -74,7 +77,7 @@ export default function UsersPage() {
     else { setSuccess(msg); setTimeout(() => setSuccess(''), 3000); }
   }
 
-  // ── Examiners logic ────────────────────────────────────────
+  // ── Examiners logic ───────────────────────────────────────
   function toggleSection(id: string) {
     setSelectedSections((prev) =>
       prev.includes(id) ? prev.filter((s) => s !== id) : [...prev, id]
@@ -107,12 +110,26 @@ export default function UsersPage() {
     load();
   }
 
-  // ── Students logic ─────────────────────────────────────────
+  // ── Students logic ────────────────────────────────────────
   async function deleteStudent(id: string, name: string) {
     if (!confirm(`Delete student "${name}"? This will also remove their exam result and attempt record.`)) return;
     await fetch(`/api/admin/students/${id}`, { method: 'DELETE' });
     flash('Student deleted.');
     load();
+  }
+
+  async function resetAttempt(id: string, name: string) {
+    if (!confirm(`Reset attempt for "${name}"? This clears their result and allows them to retake the exam.`)) return;
+    setResetting(id);
+    const res = await fetch(`/api/admin/students/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'reset-attempt' }),
+    });
+    const data = await res.json();
+    if (!res.ok) { flash(data.error || 'Reset failed.', true); }
+    else { flash(`Attempt reset for ${name}. They can now retake the exam.`); load(); }
+    setResetting(null);
   }
 
   const filteredStudents = students.filter((s) => {
@@ -127,6 +144,7 @@ export default function UsersPage() {
 
   const studentsWithResult = students.filter((s) => s.submitted_at !== null).length;
   const studentsPending = students.filter((s) => s.submitted_at === null && s.exam_started_at !== null).length;
+  const studentsWithViolations = students.filter((s) => (s.violations ?? 0) > 0).length;
 
   return (
     <div className="max-w-5xl">
@@ -170,11 +188,11 @@ export default function UsersPage() {
         <div className="bg-red-50 border border-red-200 text-red-600 text-sm px-4 py-2 rounded-lg mb-4">{error}</div>
       )}
 
-      {/* ── STUDENTS TAB ──────────────────────────────────── */}
+      {/* ── STUDENTS TAB ─────────────────────────────────── */}
       {tab === 'students' && (
         <div className="space-y-5">
           {/* Stats */}
-          <div className="grid grid-cols-3 gap-4">
+          <div className="grid grid-cols-4 gap-4">
             <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5">
               <div className="text-2xl font-bold text-gray-900">{students.length}</div>
               <div className="text-sm text-gray-500">Registered</div>
@@ -186,6 +204,10 @@ export default function UsersPage() {
             <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5">
               <div className="text-2xl font-bold text-amber-500">{studentsPending}</div>
               <div className="text-sm text-gray-500">In progress</div>
+            </div>
+            <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5">
+              <div className="text-2xl font-bold text-red-500">{studentsWithViolations}</div>
+              <div className="text-sm text-gray-500">With violations</div>
             </div>
           </div>
 
@@ -233,6 +255,10 @@ export default function UsersPage() {
                       ? Math.round((s.score! / s.total_points) * 100)
                       : null;
                     const passed = pct !== null && pct >= 75;
+                    const vCount = s.violations ?? 0;
+                    const isResetting = resetting === s.id;
+                    // Can reset if they have a result OR an active attempt (started but not done)
+                    const canReset = hasResult || inProgress;
 
                     return (
                       <tr key={s.id} className="hover:bg-gray-50">
@@ -250,22 +276,30 @@ export default function UsersPage() {
                           )}
                         </td>
                         <td className="px-5 py-3">
-                          {hasResult ? (
-                            <span className="inline-flex items-center gap-1 bg-green-100 text-green-700 text-xs font-semibold px-2 py-0.5 rounded-full">
-                              <span className="w-1.5 h-1.5 bg-green-500 rounded-full" />
-                              Submitted
-                            </span>
-                          ) : inProgress ? (
-                            <span className="inline-flex items-center gap-1 bg-amber-100 text-amber-700 text-xs font-semibold px-2 py-0.5 rounded-full">
-                              <span className="w-1.5 h-1.5 bg-amber-400 rounded-full animate-pulse" />
-                              In progress
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 bg-gray-100 text-gray-500 text-xs font-semibold px-2 py-0.5 rounded-full">
-                              <span className="w-1.5 h-1.5 bg-gray-400 rounded-full" />
-                              Not started
-                            </span>
-                          )}
+                          <div className="flex flex-col gap-1">
+                            {hasResult ? (
+                              <span className="inline-flex items-center gap-1 bg-green-100 text-green-700 text-xs font-semibold px-2 py-0.5 rounded-full w-fit">
+                                <span className="w-1.5 h-1.5 bg-green-500 rounded-full" />
+                                Submitted
+                              </span>
+                            ) : inProgress ? (
+                              <span className="inline-flex items-center gap-1 bg-amber-100 text-amber-700 text-xs font-semibold px-2 py-0.5 rounded-full w-fit">
+                                <span className="w-1.5 h-1.5 bg-amber-400 rounded-full animate-pulse" />
+                                In progress
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 bg-gray-100 text-gray-500 text-xs font-semibold px-2 py-0.5 rounded-full w-fit">
+                                <span className="w-1.5 h-1.5 bg-gray-400 rounded-full" />
+                                Not started
+                              </span>
+                            )}
+                            {/* Violation badge */}
+                            {vCount > 0 && (
+                              <span className="inline-flex items-center gap-1 bg-red-100 text-red-600 text-xs font-semibold px-2 py-0.5 rounded-full w-fit">
+                                ⚠ {vCount} violation{vCount !== 1 ? 's' : ''}
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-5 py-3">
                           {hasResult ? (
@@ -287,12 +321,24 @@ export default function UsersPage() {
                           {new Date(s.created_at).toLocaleDateString()}
                         </td>
                         <td className="px-5 py-3 text-right">
-                          <button
-                            onClick={() => deleteStudent(s.id, s.full_name || s.username)}
-                            className="text-red-500 hover:text-red-700 text-xs font-medium"
-                          >
-                            Delete
-                          </button>
+                          <div className="flex items-center justify-end gap-3">
+                            {canReset && (
+                              <button
+                                onClick={() => resetAttempt(s.id, s.full_name || s.username)}
+                                disabled={isResetting}
+                                title="Clear result and allow retake"
+                                className="text-blue-500 hover:text-blue-700 disabled:opacity-40 text-xs font-medium"
+                              >
+                                {isResetting ? 'Resetting…' : 'Reset'}
+                              </button>
+                            )}
+                            <button
+                              onClick={() => deleteStudent(s.id, s.full_name || s.username)}
+                              className="text-red-500 hover:text-red-700 text-xs font-medium"
+                            >
+                              Delete
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -304,7 +350,7 @@ export default function UsersPage() {
         </div>
       )}
 
-      {/* ── EXAMINERS TAB ─────────────────────────────────── */}
+      {/* ── EXAMINERS TAB ────────────────────────────────── */}
       {tab === 'examiners' && (
         <div className="space-y-5">
           <div className="flex justify-end">
