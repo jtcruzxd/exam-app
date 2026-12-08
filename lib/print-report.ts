@@ -249,3 +249,334 @@ function esc(s: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 }
+
+// ─────────────────────────────────────────────────────────────
+// Individual student answer paper
+// ─────────────────────────────────────────────────────────────
+
+export interface BreakdownItem {
+  number: number;
+  questionId: string;
+  questionText: string;
+  questionType: string;
+  choices: string[] | null;
+  correctAnswer: string;
+  studentAnswer: string;
+  correct: boolean;
+  points: number;
+  earned: number;
+}
+
+export interface StudentPaperData {
+  id: string;
+  studentName: string;
+  sectionName: string;
+  examTitle: string;
+  score: number;
+  totalPoints: number;
+  submittedAt: string;
+  breakdown: BreakdownItem[];
+}
+
+export function printStudentPaper(data: StudentPaperData, siteTitle: string) {
+  const pct = Math.round((data.score / data.totalPoints) * 100);
+  const passed = pct >= 75;
+
+  const submittedOn = new Date(data.submittedAt).toLocaleString('en-PH', {
+    year: 'numeric', month: 'long', day: 'numeric',
+    hour: '2-digit', minute: '2-digit',
+  });
+
+  const printedOn = new Date().toLocaleString('en-PH', {
+    year: 'numeric', month: 'long', day: 'numeric',
+    hour: '2-digit', minute: '2-digit',
+  });
+
+  const questionRows = data.breakdown.map((item) => {
+    const typeBadge =
+      item.questionType === 'mc' ? 'Multiple Choice'
+      : item.questionType === 'tf' ? 'True / False'
+      : 'Short Answer';
+
+    // For MC, render the choices list with the student's selection and correct answer marked
+    let choicesHtml = '';
+    if (item.questionType === 'mc' && item.choices) {
+      choicesHtml = `<ul class="choices">` +
+        item.choices.map((c) => {
+          const isStudent = c === item.studentAnswer;
+          const isCorrect = c === item.correctAnswer;
+          let cls = '';
+          if (isCorrect) cls += ' correct-choice';
+          if (isStudent && !isCorrect) cls += ' wrong-choice';
+          const marker = isCorrect ? '✓' : (isStudent ? '✗' : '');
+          return `<li class="${cls.trim()}">${marker ? `<span class="marker">${marker}</span>` : '<span class="marker"></span>'} ${esc(c)}</li>`;
+        }).join('') +
+        `</ul>`;
+    }
+
+    // For TF, same treatment
+    if (item.questionType === 'tf') {
+      const opts = ['True', 'False'];
+      choicesHtml = `<ul class="choices tf">` +
+        opts.map((c) => {
+          const isStudent = c === item.studentAnswer;
+          const isCorrect = c === item.correctAnswer;
+          let cls = '';
+          if (isCorrect) cls += ' correct-choice';
+          if (isStudent && !isCorrect) cls += ' wrong-choice';
+          const marker = isCorrect ? '✓' : (isStudent ? '✗' : '');
+          return `<li class="${cls.trim()}">${marker ? `<span class="marker">${marker}</span>` : '<span class="marker"></span>'} ${esc(c)}</li>`;
+        }).join('') +
+        `</ul>`;
+    }
+
+    // For SA
+    let saHtml = '';
+    if (item.questionType === 'sa') {
+      const answered = item.studentAnswer || '(no answer)';
+      saHtml = `
+        <div class="sa-row">
+          <span class="sa-label">Student answered:</span>
+          <span class="sa-answer ${item.correct ? 'correct-text' : 'wrong-text'}">${esc(answered)}</span>
+        </div>
+        ${!item.correct ? `<div class="sa-row"><span class="sa-label">Correct answer:</span> <span class="correct-text">${esc(item.correctAnswer)}</span></div>` : ''}
+      `;
+    }
+
+    return `
+      <div class="question ${item.correct ? 'q-correct' : 'q-wrong'}">
+        <div class="q-header">
+          <span class="q-num">${item.number}</span>
+          <span class="q-type">${typeBadge}</span>
+          <span class="q-pts ${item.correct ? 'pts-pass' : 'pts-fail'}">${item.earned}/${item.points} pt${item.points !== 1 ? 's' : ''}</span>
+          <span class="q-verdict ${item.correct ? 'verdict-pass' : 'verdict-fail'}">${item.correct ? '✓ Correct' : '✗ Wrong'}</span>
+        </div>
+        <p class="q-text">${esc(item.questionText)}</p>
+        ${choicesHtml}
+        ${saHtml}
+      </div>`;
+  }).join('');
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Answer Paper — ${esc(data.studentName)}</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    font-family: 'Segoe UI', Arial, sans-serif;
+    font-size: 10.5pt;
+    color: #111;
+    background: #fff;
+    padding: 24px 32px;
+  }
+
+  /* ── Header ── */
+  .header {
+    border-bottom: 2.5px solid #1d4ed8;
+    padding-bottom: 14px;
+    margin-bottom: 18px;
+  }
+  .header .institution { font-size: 9.5pt; color: #555; margin-bottom: 2px; }
+  .header h1 { font-size: 15pt; font-weight: 700; color: #1d4ed8; }
+  .header .meta {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .meta-box {
+    border: 1px solid #e5e7eb;
+    border-radius: 7px;
+    padding: 7px 12px;
+  }
+  .meta-box .lbl { font-size: 7.5pt; color: #888; text-transform: uppercase; letter-spacing: .04em; }
+  .meta-box .val { font-size: 11pt; font-weight: 700; color: #111; margin-top: 1px; }
+
+  /* ── Score banner ── */
+  .score-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-radius: 10px;
+    padding: 14px 20px;
+    margin-bottom: 20px;
+    color: #fff;
+  }
+  .score-banner.pass { background: #16a34a; }
+  .score-banner.fail { background: #dc2626; }
+  .score-banner .big { font-size: 26pt; font-weight: 800; line-height: 1; }
+  .score-banner .sub { font-size: 10pt; opacity: .85; margin-top: 2px; }
+  .score-banner .verdict { font-size: 15pt; font-weight: 700; opacity: .95; }
+
+  /* ── Questions ── */
+  .questions { display: flex; flex-direction: column; gap: 12px; }
+
+  .question {
+    border: 1px solid #e5e7eb;
+    border-radius: 8px;
+    padding: 12px 14px;
+    page-break-inside: avoid;
+  }
+  .question.q-correct { border-left: 4px solid #16a34a; }
+  .question.q-wrong   { border-left: 4px solid #dc2626; }
+
+  .q-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 7px;
+    flex-wrap: wrap;
+  }
+  .q-num {
+    background: #1d4ed8;
+    color: #fff;
+    font-size: 8.5pt;
+    font-weight: 700;
+    width: 22px; height: 22px;
+    border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    flex-shrink: 0;
+  }
+  .q-type {
+    font-size: 7.5pt;
+    color: #6b7280;
+    background: #f3f4f6;
+    border-radius: 4px;
+    padding: 1px 6px;
+  }
+  .q-pts { font-size: 8pt; color: #6b7280; margin-left: auto; }
+  .pts-pass { color: #16a34a; font-weight: 700; }
+  .pts-fail { color: #dc2626; font-weight: 700; }
+  .q-verdict { font-size: 9pt; font-weight: 700; }
+  .verdict-pass { color: #16a34a; }
+  .verdict-fail { color: #dc2626; }
+
+  .q-text {
+    font-size: 10pt;
+    font-weight: 600;
+    color: #111;
+    line-height: 1.45;
+    margin-bottom: 8px;
+  }
+
+  /* ── MC / TF choices ── */
+  .choices {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding-left: 4px;
+  }
+  .choices.tf { flex-direction: row; gap: 16px; }
+  .choices li {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 9.5pt;
+    color: #374151;
+    padding: 3px 8px;
+    border-radius: 5px;
+  }
+  .choices li.correct-choice { background: #dcfce7; color: #15803d; font-weight: 700; }
+  .choices li.wrong-choice   { background: #fee2e2; color: #b91c1c; font-weight: 700; text-decoration: line-through; }
+  .marker { width: 14px; text-align: center; font-weight: 800; flex-shrink: 0; }
+
+  /* ── SA ── */
+  .sa-row {
+    display: flex; align-items: baseline; gap: 6px;
+    font-size: 9.5pt; margin-top: 4px;
+  }
+  .sa-label { color: #6b7280; white-space: nowrap; }
+  .correct-text { color: #16a34a; font-weight: 700; }
+  .wrong-text   { color: #dc2626; font-weight: 700; text-decoration: line-through; }
+
+  /* ── Footer ── */
+  .footer {
+    margin-top: 20px;
+    border-top: 1px solid #e5e7eb;
+    padding-top: 10px;
+    font-size: 8pt;
+    color: #9ca3af;
+    display: flex;
+    justify-content: space-between;
+  }
+
+  /* ── Print controls ── */
+  .print-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: #1d4ed8;
+    color: #fff;
+    border: none;
+    border-radius: 8px;
+    padding: 8px 18px;
+    font-size: 10pt;
+    font-weight: 600;
+    cursor: pointer;
+    margin-bottom: 20px;
+  }
+  .print-btn:hover { background: #1e40af; }
+
+  @media print {
+    body { padding: 0; }
+    @page { margin: 12mm 10mm; size: A4 portrait; }
+    .no-print { display: none !important; }
+    .question { page-break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+
+<button class="print-btn no-print" onclick="window.print()">🖨 Print / Save as PDF</button>
+
+<div class="header">
+  <div class="institution">${esc(siteTitle)}</div>
+  <h1>${esc(data.examTitle)} — Answer Paper</h1>
+  <div class="meta">
+    <div class="meta-box">
+      <div class="lbl">Student</div>
+      <div class="val">${esc(data.studentName)}</div>
+    </div>
+    <div class="meta-box">
+      <div class="lbl">Section</div>
+      <div class="val">${esc(data.sectionName)}</div>
+    </div>
+    <div class="meta-box">
+      <div class="lbl">Submitted</div>
+      <div class="val" style="font-size:9.5pt;font-weight:600">${submittedOn}</div>
+    </div>
+  </div>
+</div>
+
+<div class="score-banner ${passed ? 'pass' : 'fail'}">
+  <div>
+    <div class="big">${data.score} / ${data.totalPoints}</div>
+    <div class="sub">${pct}% — ${data.breakdown.length} questions</div>
+  </div>
+  <div class="verdict">${passed ? '🎉 PASSED' : '📝 FAILED'}</div>
+</div>
+
+<div class="questions">
+  ${questionRows}
+</div>
+
+<div class="footer">
+  <span>${esc(siteTitle)} — Individual Answer Paper</span>
+  <span>Printed on ${printedOn}</span>
+</div>
+
+</body>
+</html>`;
+
+  const win = window.open('', '_blank');
+  if (!win) {
+    alert('Pop-up was blocked. Please allow pop-ups for this site and try again.');
+    return;
+  }
+  win.document.write(html);
+  win.document.close();
+}

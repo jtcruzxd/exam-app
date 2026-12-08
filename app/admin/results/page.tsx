@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { printReport } from '@/lib/print-report';
+import { printReport, printStudentPaper } from '@/lib/print-report';
 
 interface Result {
   id: string;
@@ -25,6 +25,7 @@ export default function ResultsPage() {
   const [filterSection, setFilterSection] = useState('');
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [printing, setPrinting] = useState<string | null>(null); // result id being printed
   const [flash, setFlash] = useState('');
   const [siteTitle, setSiteTitle] = useState('Examination System');
 
@@ -49,6 +50,18 @@ export default function ResultsPage() {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+
+  async function printOne(id: string) {
+    setPrinting(id);
+    try {
+      const res = await fetch(`/api/results/${id}`);
+      if (!res.ok) { showFlash('Could not load answer paper.'); return; }
+      const data = await res.json();
+      printStudentPaper(data, siteTitle);
+    } finally {
+      setPrinting(null);
+    }
+  }
 
   async function deleteOne(id: string, name: string) {
     if (!confirm(`Delete result for "${name}"? This also resets their attempt so they could retake if needed.`)) return;
@@ -211,13 +224,23 @@ export default function ResultsPage() {
                       {new Date(r.submitted_at).toLocaleString()}
                     </td>
                     <td className="px-5 py-3 text-right">
-                      <button
-                        onClick={() => deleteOne(r.id, r.student_name)}
-                        disabled={deleting === r.id}
-                        className="text-red-500 hover:text-red-700 disabled:opacity-40 text-xs font-medium"
-                      >
-                        Delete
-                      </button>
+                      <div className="flex items-center justify-end gap-3">
+                        <button
+                          onClick={() => printOne(r.id)}
+                          disabled={printing === r.id}
+                          title="Print answer paper"
+                          className="text-blue-500 hover:text-blue-700 disabled:opacity-40 text-xs font-medium"
+                        >
+                          {printing === r.id ? 'Loading…' : 'Print'}
+                        </button>
+                        <button
+                          onClick={() => deleteOne(r.id, r.student_name)}
+                          disabled={deleting === r.id}
+                          className="text-red-500 hover:text-red-700 disabled:opacity-40 text-xs font-medium"
+                        >
+                          Delete
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
