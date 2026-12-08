@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
+import { printReport } from '@/lib/print-report';
 
 interface Result {
   id: string;
@@ -23,8 +24,9 @@ export default function ResultsPage() {
   const [sections, setSections] = useState<Section[]>([]);
   const [filterSection, setFilterSection] = useState('');
   const [loading, setLoading] = useState(true);
-  const [deleting, setDeleting] = useState<string | null>(null); // result id being deleted
+  const [deleting, setDeleting] = useState<string | null>(null);
   const [flash, setFlash] = useState('');
+  const [siteTitle, setSiteTitle] = useState('Examination System');
 
   const showFlash = (msg: string) => {
     setFlash(msg);
@@ -41,6 +43,9 @@ export default function ResultsPage() {
 
   useEffect(() => {
     fetch('/api/sections').then((r) => r.json()).then(setSections);
+    fetch('/api/settings').then((r) => r.json()).then((d) => {
+      if (d.site_title) setSiteTitle(d.site_title);
+    });
   }, []);
 
   useEffect(() => { load(); }, [load]);
@@ -68,6 +73,13 @@ export default function ResultsPage() {
     if (res.ok) { showFlash(`Cleared ${data.deleted} result(s).`); load(); }
   }
 
+  function handlePrint() {
+    const sectionName = filterSection
+      ? (sections.find((s) => s.id === filterSection)?.name ?? null)
+      : null;
+    printReport({ results, sectionName, siteTitle });
+  }
+
   const avgScore = results.length > 0
     ? (results.reduce((s, r) => s + (r.score / r.total_points) * 100, 0) / results.length).toFixed(1)
     : null;
@@ -76,12 +88,26 @@ export default function ResultsPage() {
     <div className="max-w-5xl">
       <div className="flex items-center justify-between mb-6">
         <h1 className="text-2xl font-bold text-gray-900">Results</h1>
-        <button
-          onClick={clearAll}
-          className="border border-red-300 text-red-600 hover:bg-red-50 text-sm font-medium px-4 py-2 rounded-lg transition-colors"
-        >
-          Clear all results
-        </button>
+        <div className="flex items-center gap-3">
+          {results.length > 0 && (
+            <button
+              onClick={handlePrint}
+              className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
+            >
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                  d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
+              </svg>
+              Print Record
+            </button>
+          )}
+          <button
+            onClick={clearAll}
+            className="border border-red-300 text-red-600 hover:bg-red-50 text-sm font-medium px-4 py-2 rounded-lg transition-colors"
+          >
+            Clear all results
+          </button>
+        </div>
       </div>
 
       {flash && (
@@ -108,8 +134,8 @@ export default function ResultsPage() {
         </div>
       </div>
 
-      {/* Filter + section clear */}
-      <div className="flex items-center gap-3 mb-4">
+      {/* Filter + actions */}
+      <div className="flex items-center gap-3 mb-4 flex-wrap">
         <label className="text-sm font-medium text-gray-700">Filter by section:</label>
         <select
           value={filterSection}
@@ -123,12 +149,24 @@ export default function ResultsPage() {
         </select>
 
         {filterSection && results.length > 0 && (
-          <button
-            onClick={clearSection}
-            className="text-sm text-red-500 hover:text-red-700 font-medium border border-red-200 hover:border-red-400 px-3 py-1.5 rounded-lg transition-colors"
-          >
-            Clear this section
-          </button>
+          <>
+            <button
+              onClick={handlePrint}
+              className="inline-flex items-center gap-1.5 text-sm text-blue-600 hover:text-blue-800 font-medium border border-blue-200 hover:border-blue-400 px-3 py-1.5 rounded-lg transition-colors"
+            >
+              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                  d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
+              </svg>
+              Print this section
+            </button>
+            <button
+              onClick={clearSection}
+              className="text-sm text-red-500 hover:text-red-700 font-medium border border-red-200 hover:border-red-400 px-3 py-1.5 rounded-lg transition-colors"
+            >
+              Clear this section
+            </button>
+          </>
         )}
       </div>
 
