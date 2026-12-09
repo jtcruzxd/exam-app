@@ -9,8 +9,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   return (
     <div className="flex min-h-screen bg-gray-50">
       <AdminNav username={session.username} />
-      {/* pt-14 on mobile to clear the fixed top bar; md:p-8 restores normal desktop padding */}
-      <main className="flex-1 overflow-auto pt-16 px-4 pb-8 md:pt-8 md:px-8">
+      <main className="flex-1 overflow-auto p-4 pt-16 md:p-8 md:pt-8">
         {children}
       </main>
     </div>
