@@ -23,6 +23,7 @@ export default function ResultsPage() {
   const [results, setResults] = useState<Result[]>([]);
   const [sections, setSections] = useState<Section[]>([]);
   const [filterSection, setFilterSection] = useState('');
+  const [filterExam, setFilterExam] = useState('');
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [printing, setPrinting] = useState<string | null>(null);
@@ -52,6 +53,28 @@ export default function ResultsPage() {
 
   useEffect(() => { load(); }, [load]);
 
+  // Reset exam filter whenever the section changes so stale titles disappear
+  useEffect(() => { setFilterExam(''); }, [filterSection]);
+
+  // Unique exams from currently loaded results
+  const examOptions = Array.from(
+    new Map(
+      results
+        .filter((r) => r.exams?.title)
+        .map((r) => [r.exams!.title, r.exams!.title])
+    ).values()
+  ).sort();
+
+  // Apply exam filter on top of the section-filtered results
+  const displayed = filterExam
+    ? results.filter((r) => r.exams?.title === filterExam)
+    : results;
+
+  // Stats computed from the displayed (filtered) set
+  const avgScore = displayed.length > 0
+    ? (displayed.reduce((s, r) => s + (r.score / r.total_points) * 100, 0) / displayed.length).toFixed(1)
+    : null;
+
   async function printOne(id: string) {
     setPrinting(id);
     try {
@@ -65,11 +88,11 @@ export default function ResultsPage() {
   }
 
   async function handlePrintAll() {
-    if (results.length === 0) return;
+    if (displayed.length === 0) return;
     setPrintingAll(true);
     try {
       const papers: StudentPaperData[] = [];
-      for (const r of results) {
+      for (const r of displayed) {
         const res = await fetch(`/api/results/${r.id}`);
         if (res.ok) papers.push(await res.json());
       }
@@ -106,39 +129,36 @@ export default function ResultsPage() {
     const sectionName = filterSection
       ? (sections.find((s) => s.id === filterSection)?.name ?? null)
       : null;
-    printReport({ results, sectionName, siteTitle });
+    printReport({ results: displayed, sectionName, siteTitle });
   }
 
-  const avgScore = results.length > 0
-    ? (results.reduce((s, r) => s + (r.score / r.total_points) * 100, 0) / results.length).toFixed(1)
-    : null;
+  const PrintIcon = () => (
+    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+        d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
+    </svg>
+  );
 
   return (
     <div className="max-w-5xl">
       <div className="flex items-center justify-between mb-6">
         <h1 className="text-2xl font-bold text-gray-900">Results</h1>
         <div className="flex items-center gap-3">
-          {results.length > 0 && (
+          {displayed.length > 0 && (
             <>
               <button
                 onClick={handlePrintAll}
                 disabled={printingAll}
                 className="inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
               >
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                    d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
-                </svg>
-                {printingAll ? `Loading ${results.length} papers…` : `Print All Papers`}
+                <PrintIcon />
+                {printingAll ? `Loading ${displayed.length} papers…` : 'Print All Papers'}
               </button>
               <button
                 onClick={handlePrint}
                 className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
               >
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                    d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
-                </svg>
+                <PrintIcon />
                 Print Record
               </button>
             </>
@@ -158,10 +178,10 @@ export default function ResultsPage() {
         </div>
       )}
 
-      {/* Stats row */}
+      {/* Stats — computed from the filtered display set */}
       <div className="grid grid-cols-3 gap-4 mb-6">
         <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5">
-          <div className="text-2xl font-bold text-gray-900">{results.length}</div>
+          <div className="text-2xl font-bold text-gray-900">{displayed.length}</div>
           <div className="text-sm text-gray-500">Total Submissions</div>
         </div>
         <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5">
@@ -170,65 +190,90 @@ export default function ResultsPage() {
         </div>
         <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5">
           <div className="text-2xl font-bold text-gray-900">
-            {results.filter((r) => (r.score / r.total_points) >= 0.75).length}
+            {displayed.filter((r) => (r.score / r.total_points) >= 0.75).length}
           </div>
           <div className="text-sm text-gray-500">Passed (≥75%)</div>
         </div>
       </div>
 
-      {/* Filter + actions */}
+      {/* Filters row */}
       <div className="flex items-center gap-3 mb-4 flex-wrap">
-        <label className="text-sm font-medium text-gray-700">Filter by section:</label>
-        <select
-          value={filterSection}
-          onChange={(e) => setFilterSection(e.target.value)}
-          className="border border-gray-300 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white"
-        >
-          <option value="">All sections</option>
-          {sections.map((s) => (
-            <option key={s.id} value={s.id}>{s.name}</option>
-          ))}
-        </select>
+        {/* Section filter */}
+        <div className="flex items-center gap-2">
+          <label className="text-sm font-medium text-gray-700">Section:</label>
+          <select
+            value={filterSection}
+            onChange={(e) => setFilterSection(e.target.value)}
+            className="border border-gray-300 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white"
+          >
+            <option value="">All sections</option>
+            {sections.map((s) => (
+              <option key={s.id} value={s.id}>{s.name}</option>
+            ))}
+          </select>
+        </div>
 
-        {filterSection && results.length > 0 && (
-          <>
+        {/* Exam filter — built from whatever is currently loaded */}
+        <div className="flex items-center gap-2">
+          <label className="text-sm font-medium text-gray-700">Exam:</label>
+          <select
+            value={filterExam}
+            onChange={(e) => setFilterExam(e.target.value)}
+            className="border border-gray-300 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white"
+            disabled={examOptions.length === 0}
+          >
+            <option value="">All exams</option>
+            {examOptions.map((title) => (
+              <option key={title} value={title}>{title}</option>
+            ))}
+          </select>
+        </div>
+
+        {/* Active filter badges + per-filter actions */}
+        {(filterSection || filterExam) && displayed.length > 0 && (
+          <div className="flex items-center gap-2 ml-1">
             <button
               onClick={handlePrintAll}
               disabled={printingAll}
               className="inline-flex items-center gap-1.5 text-sm text-indigo-600 hover:text-indigo-800 font-medium border border-indigo-200 hover:border-indigo-400 px-3 py-1.5 rounded-lg transition-colors disabled:opacity-60"
             >
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                  d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
-              </svg>
+              <PrintIcon />
               {printingAll ? 'Loading…' : 'Print all papers'}
             </button>
             <button
               onClick={handlePrint}
               className="inline-flex items-center gap-1.5 text-sm text-blue-600 hover:text-blue-800 font-medium border border-blue-200 hover:border-blue-400 px-3 py-1.5 rounded-lg transition-colors"
             >
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                  d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
-              </svg>
+              <PrintIcon />
               Print record
             </button>
-            <button
-              onClick={clearSection}
-              className="text-sm text-red-500 hover:text-red-700 font-medium border border-red-200 hover:border-red-400 px-3 py-1.5 rounded-lg transition-colors"
-            >
-              Clear this section
-            </button>
-          </>
+            {filterSection && !filterExam && (
+              <button
+                onClick={clearSection}
+                className="text-sm text-red-500 hover:text-red-700 font-medium border border-red-200 hover:border-red-400 px-3 py-1.5 rounded-lg transition-colors"
+              >
+                Clear this section
+              </button>
+            )}
+          </div>
         )}
+
+        {/* Result count badge */}
+        <span className="ml-auto text-xs text-gray-400">
+          {displayed.length} result{displayed.length !== 1 ? 's' : ''}
+          {(filterSection || filterExam) && results.length !== displayed.length
+            ? ` of ${results.length}` : ''}
+        </span>
       </div>
 
       {/* Table */}
       <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
         {loading ? (
           <div className="px-6 py-10 text-center text-gray-400 text-sm">Loading…</div>
-        ) : results.length === 0 ? (
-          <div className="px-6 py-10 text-center text-gray-400 text-sm">No results yet.</div>
+        ) : displayed.length === 0 ? (
+          <div className="px-6 py-10 text-center text-gray-400 text-sm">
+            {results.length === 0 ? 'No results yet.' : 'No results match the selected filters.'}
+          </div>
         ) : (
           <table className="w-full text-sm">
             <thead className="bg-gray-50 border-b border-gray-200">
@@ -244,7 +289,7 @@ export default function ResultsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
-              {results.map((r) => {
+              {displayed.map((r) => {
                 const pct = Math.round((r.score / r.total_points) * 100);
                 return (
                   <tr key={r.id} className={deleting === r.id ? 'opacity-40' : ''}>
