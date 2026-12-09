@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { printReport, printStudentPaper } from '@/lib/print-report';
+import { printReport, printStudentPaper, printAllPapers, StudentPaperData } from '@/lib/print-report';
 
 interface Result {
   id: string;
@@ -25,7 +25,8 @@ export default function ResultsPage() {
   const [filterSection, setFilterSection] = useState('');
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState<string | null>(null);
-  const [printing, setPrinting] = useState<string | null>(null); // result id being printed
+  const [printing, setPrinting] = useState<string | null>(null);
+  const [printingAll, setPrintingAll] = useState(false);
   const [flash, setFlash] = useState('');
   const [siteTitle, setSiteTitle] = useState('Examination System');
 
@@ -60,6 +61,21 @@ export default function ResultsPage() {
       printStudentPaper(data, siteTitle);
     } finally {
       setPrinting(null);
+    }
+  }
+
+  async function handlePrintAll() {
+    if (results.length === 0) return;
+    setPrintingAll(true);
+    try {
+      const papers: StudentPaperData[] = [];
+      for (const r of results) {
+        const res = await fetch(`/api/results/${r.id}`);
+        if (res.ok) papers.push(await res.json());
+      }
+      printAllPapers(papers, siteTitle);
+    } finally {
+      setPrintingAll(false);
     }
   }
 
@@ -103,16 +119,29 @@ export default function ResultsPage() {
         <h1 className="text-2xl font-bold text-gray-900">Results</h1>
         <div className="flex items-center gap-3">
           {results.length > 0 && (
-            <button
-              onClick={handlePrint}
-              className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
-            >
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                  d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
-              </svg>
-              Print Record
-            </button>
+            <>
+              <button
+                onClick={handlePrintAll}
+                disabled={printingAll}
+                className="inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
+              >
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                    d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
+                </svg>
+                {printingAll ? `Loading ${results.length} papers…` : `Print All Papers`}
+              </button>
+              <button
+                onClick={handlePrint}
+                className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
+              >
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                    d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
+                </svg>
+                Print Record
+              </button>
+            </>
           )}
           <button
             onClick={clearAll}
@@ -164,6 +193,17 @@ export default function ResultsPage() {
         {filterSection && results.length > 0 && (
           <>
             <button
+              onClick={handlePrintAll}
+              disabled={printingAll}
+              className="inline-flex items-center gap-1.5 text-sm text-indigo-600 hover:text-indigo-800 font-medium border border-indigo-200 hover:border-indigo-400 px-3 py-1.5 rounded-lg transition-colors disabled:opacity-60"
+            >
+              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                  d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
+              </svg>
+              {printingAll ? 'Loading…' : 'Print all papers'}
+            </button>
+            <button
               onClick={handlePrint}
               className="inline-flex items-center gap-1.5 text-sm text-blue-600 hover:text-blue-800 font-medium border border-blue-200 hover:border-blue-400 px-3 py-1.5 rounded-lg transition-colors"
             >
@@ -171,7 +211,7 @@ export default function ResultsPage() {
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
                   d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
               </svg>
-              Print this section
+              Print record
             </button>
             <button
               onClick={clearSection}
