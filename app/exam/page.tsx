@@ -38,7 +38,7 @@ interface MockResult {
   breakdown: BreakdownItem[];
 }
 
-const MAX_VIOLATIONS = 2; // auto-submit after this many
+const MAX_VIOLATIONS = 4; // auto-submit after this many
 
 export default function ExamPage() {
   const router = useRouter();
@@ -404,7 +404,7 @@ export default function ExamPage() {
               You left the exam window. This has been recorded.
             </p>
             <p className="text-red-600 text-sm font-semibold mb-6">
-              If you leave again, your exam will be <span className="underline">automatically submitted</span> immediately.
+              If you leave {MAX_VIOLATIONS - 1} more time{MAX_VIOLATIONS - 1 !== 1 ? 's' : ''}, your exam will be <span className="underline">automatically submitted</span> immediately.
             </p>
             <p className="text-xs text-gray-400 mb-6">Violation 1 of {MAX_VIOLATIONS}</p>
             <button
