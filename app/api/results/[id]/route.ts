@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import sql from '@/lib/db';
 import { getSession } from '@/lib/auth';
+import { isCorrect, resolveAnswer } from '@/lib/grade';
 
 export const dynamic = 'force-dynamic';
 
@@ -34,17 +35,17 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
     typeof result.answers === 'string' ? JSON.parse(result.answers) : result.answers ?? {};
 
   const breakdown = questions.map((q, idx) => {
+    const parsedChoices = typeof q.choices === 'string' ? JSON.parse(q.choices) : q.choices;
     const studentAnswer = (answers[q.id] ?? '').toString().trim();
-    const correct =
-      studentAnswer.trim().replace(/\s+/g, ' ').toLowerCase() ===
-      q.answer.trim().replace(/\s+/g, ' ').toLowerCase();
+    const resolvedCorrect = resolveAnswer(q.answer, parsedChoices);
+    const correct = isCorrect(studentAnswer, q.answer, parsedChoices);
     return {
       number: idx + 1,
       questionId: q.id,
       questionText: q.question_text,
       questionType: q.question_type,
-      choices: typeof q.choices === 'string' ? JSON.parse(q.choices) : q.choices,
-      correctAnswer: q.answer,
+      choices: parsedChoices,
+      correctAnswer: resolvedCorrect,
       studentAnswer,
       correct,
       points: q.points,

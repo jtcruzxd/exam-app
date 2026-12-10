@@ -1,16 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import sql from '@/lib/db';
 import { getSession } from '@/lib/auth';
+import { isCorrect, resolveAnswer } from '@/lib/grade';
 
 export const dynamic = 'force-dynamic';
 
 const EXAM_DURATION_MINUTES = 65;
 const SUBMIT_GRACE_SECONDS = 60;
-
-/** Key-insensitive comparison: case, leading/trailing and repeated whitespace don't matter. */
-function normalizeAnswer(value: unknown): string {
-  return (value ?? '').toString().trim().replace(/\s+/g, ' ').toLowerCase();
-}
 
 export async function POST(req: NextRequest) {
   const session = await getSession();
@@ -48,7 +44,7 @@ export async function POST(req: NextRequest) {
   const attemptRows = await sql`SELECT started_at FROM exam_attempts WHERE student_id = ${session.userId} AND exam_id = ${examId} LIMIT 1`;
   const deadline = new Date(new Date(attemptRows[0].started_at).getTime() + EXAM_DURATION_MINUTES * 60 * 1000 + SUBMIT_GRACE_SECONDS * 1000);
 
-  const questions = await sql`SELECT id, question_text, question_type, answer, points FROM questions WHERE exam_id = ${examId}`;
+  const questions = await sql`SELECT id, question_text, question_type, choices, answer, points FROM questions WHERE exam_id = ${examId}`;
 
   let effectiveAnswers = answers;
   let timeExpired = false;
@@ -61,15 +57,17 @@ export async function POST(req: NextRequest) {
   let score = 0;
   let totalPoints = 0;
   const breakdown = questions.map((q) => {
+    const parsedChoices = typeof q.choices === 'string' ? JSON.parse(q.choices) : q.choices;
     totalPoints += q.points;
-    const correct = normalizeAnswer(effectiveAnswers[q.id]) === normalizeAnswer(q.answer);
+    const studentAns: string = (effectiveAnswers[q.id] ?? '').toString().trim();
+    const correct = isCorrect(studentAns, q.answer, parsedChoices);
     if (correct) score += q.points;
     return {
       questionId: q.id,
       questionText: q.question_text,
       correct,
-      correctAnswer: q.answer,
-      studentAnswer: (effectiveAnswers[q.id] ?? '').toString().trim(),
+      correctAnswer: resolveAnswer(q.answer, parsedChoices),
+      studentAnswer: studentAns,
       points: q.points,
       earned: correct ? q.points : 0,
     };
