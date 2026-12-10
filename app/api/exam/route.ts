@@ -62,14 +62,23 @@ export async function GET() {
       );
   }
 
-  // Check if the student already has an in-progress attempt (page refresh after first answer)
+  // Check if the student already has an in-progress attempt (page refresh after first answer,
+  // or resuming after a violation reset)
   const existing = await sql`
-    SELECT started_at FROM exam_attempts
+    SELECT started_at, violation_submitted, saved_answers FROM exam_attempts
     WHERE student_id = ${session.userId} AND exam_id = ${exam.id} LIMIT 1`;
 
   let endsAt: string | null = null;
+  let savedAnswers: Record<string, string> = {};
+
   if (existing.length > 0 && !mockMode) {
-    const startedAt = new Date(existing[0].started_at);
+    const attempt = existing[0];
+    // Restore previously saved answers so the student resumes where they left off
+    savedAnswers = typeof attempt.saved_answers === 'string'
+      ? JSON.parse(attempt.saved_answers)
+      : (attempt.saved_answers ?? {});
+
+    const startedAt = new Date(attempt.started_at);
     const end = new Date(startedAt.getTime() + durationMinutes * 60 * 1000);
 
     // If the deadline already passed while they were away, auto-submit
@@ -92,8 +101,6 @@ export async function GET() {
     }
     endsAt = end.toISOString();
   }
-  // If no attempt row yet (first load, or mock retake) endsAt stays null —
-  // the client will call POST /api/exam/start on first answer.
 
   // --- questions (answers never sent) ---
   const questions = await sql`
@@ -118,8 +125,9 @@ export async function GET() {
     studentName: session.fullName || session.username,
     exam,
     questions: shuffled,
-    endsAt,           // null until first answer (or already-started attempt)
+    endsAt,
     durationMinutes,
     mockMode,
+    savedAnswers, // non-empty when resuming after violation reset
   });
 }

@@ -6,7 +6,8 @@ export const dynamic = 'force-dynamic';
 
 export async function GET() {
   const session = await getSession();
-  if (!session || session.role !== 'admin') return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!session || session.role !== 'admin')
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   const rows = await sql`
     SELECT
@@ -20,8 +21,9 @@ export async function GET() {
       r.score,
       r.total_points,
       r.submitted_at,
-      ea.started_at  AS exam_started_at,
+      ea.started_at         AS exam_started_at,
       ea.violations,
+      ea.violation_submitted,
       e.title AS exam_title
     FROM app_users u
     LEFT JOIN sections      s  ON s.id  = u.section_id

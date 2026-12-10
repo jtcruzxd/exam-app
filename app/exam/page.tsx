@@ -17,9 +17,10 @@ interface ExamData {
   studentName: string;
   exam: { id: string; title: string; description: string | null };
   questions: Question[];
-  endsAt: string | null;   // null until first answer (or mock mode)
+  endsAt: string | null;
   durationMinutes: number;
   mockMode: boolean;
+  savedAnswers: Record<string, string>; // non-empty when resuming after violation reset
 }
 
 interface BreakdownItem {
@@ -88,6 +89,19 @@ export default function ExamPage() {
       // If a timer was already running (page refresh mid-exam), restore it
       if (data.endsAt) setEndsAt(data.endsAt);
       setExamData(data);
+      // Restore answers: server savedAnswers (violation resume) > sessionStorage > empty
+      const ssKey = `exam_answers_${data.exam.id}`;
+      const serverSaved = data.savedAnswers && Object.keys(data.savedAnswers).length > 0
+        ? data.savedAnswers : null;
+      const ssSaved = (() => {
+        try { const v = sessionStorage.getItem(ssKey); return v ? JSON.parse(v) : null; }
+        catch { return null; }
+      })();
+      const restored = serverSaved ?? ssSaved ?? {};
+      if (Object.keys(restored).length > 0) setAnswers(restored);
+      if (serverSaved) {
+        try { sessionStorage.setItem(ssKey, JSON.stringify(serverSaved)); } catch {}
+      }
       setStatus('taking');
     } catch {
       setErrorMsg('Network error. Please refresh.');
@@ -118,7 +132,12 @@ export default function ExamPage() {
   function setAnswer(questionId: string, value: string) {
     setAnswers((prev) => {
       const wasEmpty = Object.keys(prev).length === 0;
-      const next     = { ...prev, [questionId]: value };
+      const next = { ...prev, [questionId]: value };
+      // Persist to sessionStorage so answers survive page refresh
+      if (examDataRef.current) {
+        try { sessionStorage.setItem(`exam_answers_${examDataRef.current.exam.id}`, JSON.stringify(next)); }
+        catch {}
+      }
       // Trigger timer on very first answer
       if (wasEmpty && examDataRef.current && !examDataRef.current.mockMode) {
         startTimer(examDataRef.current.exam.id, examDataRef.current.mockMode);
@@ -207,7 +226,12 @@ export default function ExamPage() {
 
       let serverViolations = violationsRef.current + 1;
       try {
-        const res = await fetch('/api/exam/violation', { method: 'POST' });
+        const res = await fetch('/api/exam/violation', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          // Send current answers so server can persist them for resume
+          body: JSON.stringify({ answers: answersRef.current }),
+        });
         if (res.ok) { const d = await res.json(); if (!d.mockMode) serverViolations = d.violations; }
       } catch { /* use local */ }
 
@@ -255,6 +279,11 @@ export default function ExamPage() {
       const data = await res.json();
 
       if (!res.ok) { setErrorMsg(data.error || 'Submission failed.'); setStatus('error'); return; }
+
+      // Clear saved answers from sessionStorage on successful submit
+      if (examDataRef.current) {
+        try { sessionStorage.removeItem(`exam_answers_${examDataRef.current.exam.id}`); } catch {}
+      }
 
       if (data.mockMode) {
         setMockResult({ score: data.score, totalPoints: data.totalPoints, breakdown: data.breakdown });
@@ -370,7 +399,9 @@ export default function ExamPage() {
               </div>
             </div>
             <div className="flex gap-3">
-              <button onClick={() => { setMockResult(null); setAnswers({}); setSubmitLocked(false); timerStarted.current = false; setStatus('loading'); }}
+              <button onClick={() => { 
+                if (examData) { try { sessionStorage.removeItem(`exam_answers_${examData.exam.id}`); } catch {} }
+                setMockResult(null); setAnswers({}); setSubmitLocked(false); timerStarted.current = false; setStatus('loading'); }}
                 className="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-medium py-3 rounded-xl text-sm transition-colors">Retake Exam</button>
               <button onClick={handleLogout} className="px-6 border border-gray-200 hover:border-gray-300 text-gray-600 font-medium py-3 rounded-xl text-sm transition-colors">Log out</button>
             </div>

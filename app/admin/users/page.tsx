@@ -29,6 +29,7 @@ interface Student {
   exam_started_at: string | null;
   exam_title: string | null;
   violations: number | null;
+  violation_submitted: boolean | null;
 }
 
 interface Section {
@@ -54,6 +55,7 @@ export default function UsersPage() {
   const [students, setStudents] = useState<Student[]>([]);
   const [studentFilter, setStudentFilter] = useState('');
   const [resetting, setResetting] = useState<string | null>(null);
+  const [resuming, setResuming]   = useState<string | null>(null);
 
   // ── Shared ────────────────────────────────────────────────
   const [success, setSuccess] = useState('');
@@ -119,7 +121,7 @@ export default function UsersPage() {
   }
 
   async function resetAttempt(id: string, name: string) {
-    if (!confirm(`Reset attempt for "${name}"? This clears their result and allows them to retake the exam.`)) return;
+    if (!confirm(`Reset attempt for "${name}"? This clears their result and allows them to retake the exam from scratch.`)) return;
     setResetting(id);
     const res = await fetch(`/api/admin/students/${id}`, {
       method: 'PATCH',
@@ -130,6 +132,20 @@ export default function UsersPage() {
     if (!res.ok) { flash(data.error || 'Reset failed.', true); }
     else { flash(`Attempt reset for ${name}. They can now retake the exam.`); load(); }
     setResetting(null);
+  }
+
+  async function resumeAfterViolation(id: string, name: string) {
+    if (!confirm(`Resume exam for "${name}"? Their violations will be cleared and they will continue from where they left off.`)) return;
+    setResuming(id);
+    const res = await fetch(`/api/admin/students/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'reset-violations' }),
+    });
+    const data = await res.json();
+    if (!res.ok) { flash(data.error || 'Resume failed.', true); }
+    else { flash(`${name} can now continue their exam from where they left off.`); load(); }
+    setResuming(null);
   }
 
   const filteredStudents = students.filter((s) => {
@@ -257,8 +273,12 @@ export default function UsersPage() {
                     const passed = pct !== null && pct >= 75;
                     const vCount = s.violations ?? 0;
                     const isResetting = resetting === s.id;
-                    // Can reset if they have a result OR an active attempt (started but not done)
-                    const canReset = hasResult || inProgress;
+                    const isResuming  = resuming  === s.id;
+                    // Violation-stopped: has a result from auto-submit AND violation_submitted flag
+                    const violationStopped = s.violation_submitted === true;
+                    // Can reset (full retake) if they have a result or active attempt
+                    const canReset = (hasResult || inProgress) && !violationStopped;
+                    const canResume = violationStopped;
 
                     return (
                       <tr key={s.id} className="hover:bg-gray-50">
@@ -295,8 +315,13 @@ export default function UsersPage() {
                             )}
                             {/* Violation badge */}
                             {vCount > 0 && (
-                              <span className="inline-flex items-center gap-1 bg-red-100 text-red-600 text-xs font-semibold px-2 py-0.5 rounded-full w-fit">
-                                ⚠ {vCount} violation{vCount !== 1 ? 's' : ''}
+                              <span className={`inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full w-fit ${
+                                violationStopped
+                                  ? 'bg-red-200 text-red-700'
+                                  : 'bg-red-100 text-red-600'
+                              }`}>
+                                {violationStopped ? '🚫' : '⚠'} {vCount} violation{vCount !== 1 ? 's' : ''}
+                                {violationStopped && ' — stopped'}
                               </span>
                             )}
                           </div>
@@ -322,11 +347,23 @@ export default function UsersPage() {
                         </td>
                         <td className="px-5 py-3 text-right">
                           <div className="flex items-center justify-end gap-3">
+                            {/* Resume — violation-stopped student continues where they left off */}
+                            {canResume && (
+                              <button
+                                onClick={() => resumeAfterViolation(s.id, s.full_name || s.username)}
+                                disabled={isResuming}
+                                title="Clear violations and let student continue their exam"
+                                className="text-orange-500 hover:text-orange-700 disabled:opacity-40 text-xs font-semibold border border-orange-300 hover:border-orange-500 px-2 py-0.5 rounded-lg transition-colors"
+                              >
+                                {isResuming ? 'Resuming…' : '▶ Resume'}
+                              </button>
+                            )}
+                            {/* Reset — full retake from scratch */}
                             {canReset && (
                               <button
                                 onClick={() => resetAttempt(s.id, s.full_name || s.username)}
                                 disabled={isResetting}
-                                title="Clear result and allow retake"
+                                title="Clear result and allow full retake"
                                 className="text-blue-500 hover:text-blue-700 disabled:opacity-40 text-xs font-medium"
                               >
                                 {isResetting ? 'Resetting…' : 'Reset'}
