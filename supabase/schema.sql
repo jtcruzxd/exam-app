@@ -13,7 +13,7 @@ create table if not exists settings (
   id          int primary key default 1 check (id = 1),  -- single-row table
   site_title  text not null default 'Examination System',
   site_description text not null default 'Please select your section and enter your name to begin.',
-  mock_exam_mode boolean not null default false,         -- when true: unlimited retakes + scores visible
+  exam_duration_minutes int not null default 65,         -- global default; sections can override
   updated_at  timestamptz not null default now()
 );
 
@@ -25,9 +25,11 @@ on conflict (id) do nothing;
 
 -- ── 3. SECTIONS ─────────────────────────────────────────────
 create table if not exists sections (
-  id         uuid primary key default gen_random_uuid(),
-  name       text not null unique,           -- e.g. '3A', '3B'
-  created_at timestamptz not null default now()
+  id                    uuid primary key default gen_random_uuid(),
+  name                  text not null unique,
+  mock_exam_mode        boolean not null default false,     -- per-section mock mode
+  exam_duration_minutes int,                               -- null = use global default
+  created_at            timestamptz not null default now()
 );
 
 

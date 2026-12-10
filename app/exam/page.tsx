@@ -17,7 +17,7 @@ interface ExamData {
   studentName: string;
   exam: { id: string; title: string; description: string | null };
   questions: Question[];
-  endsAt: string;
+  endsAt: string | null;   // null until first answer (or mock mode)
   durationMinutes: number;
   mockMode: boolean;
 }
@@ -38,54 +38,55 @@ interface MockResult {
   breakdown: BreakdownItem[];
 }
 
-const MAX_VIOLATIONS = 4; // auto-submit after this many
+const MAX_VIOLATIONS  = 4;
+const IDLE_MINUTES    = 10;    // student idle logout
+const IDLE_MS         = IDLE_MINUTES * 60 * 1000;
+const IDLE_WARN_MS    = 60 * 1000; // warn 1 min before
 
 export default function ExamPage() {
   const router = useRouter();
-  const [examData, setExamData] = useState<ExamData | null>(null);
-  const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [status, setStatus] = useState<'loading' | 'taking' | 'submitting' | 'submitted' | 'done' | 'error'>('loading');
-  const [errorMsg, setErrorMsg] = useState('');
-  const [expired, setExpired] = useState(false);
-  const [timeLeft, setTimeLeft] = useState<number | null>(null);
+  const [examData, setExamData]       = useState<ExamData | null>(null);
+  const [answers, setAnswers]         = useState<Record<string, string>>({});
+  const [status, setStatus]           = useState<'loading'|'taking'|'submitting'|'submitted'|'done'|'error'>('loading');
+  const [errorMsg, setErrorMsg]       = useState('');
+  const [expired, setExpired]         = useState(false);
+  const [timeLeft, setTimeLeft]       = useState<number | null>(null);
+  const [endsAt, setEndsAt]           = useState<string | null>(null); // set when timer starts
   const [submitLocked, setSubmitLocked] = useState(false);
-  const [mockResult, setMockResult] = useState<MockResult | null>(null);
+  const [mockResult, setMockResult]   = useState<MockResult | null>(null);
 
-  // ── Proctoring state
-  const [violations, setViolations] = useState(0);
+  // idle warning
+  const [showIdleWarn, setShowIdleWarn] = useState(false);
+  const [idleCountdown, setIdleCountdown] = useState(60);
+
+  // proctoring
+  const [violations, setViolations]   = useState(0);
   const [showWarning, setShowWarning] = useState(false);
-  // Prevent double-firing from visibility + blur both triggering at once
-  const violationCooldown = useRef(false);
+  const violationCooldown             = useRef(false);
 
-  // Always-current refs so callbacks never close over stale state
-  const answersRef = useRef(answers);
-  answersRef.current = answers;
+  // always-current refs
+  const answersRef    = useRef(answers);   answersRef.current    = answers;
+  const examDataRef   = useRef(examData);  examDataRef.current   = examData;
+  const endsAtRef     = useRef(endsAt);    endsAtRef.current     = endsAt;
+  const violationsRef = useRef(violations); violationsRef.current = violations;
+  const submitLockRef = useRef(submitLocked); submitLockRef.current = submitLocked;
   const submitExamRef = useRef<(auto: boolean, reason?: string) => Promise<void>>(async () => {});
-  const violationsRef = useRef(violations);
-  violationsRef.current = violations;
-  const examDataRef = useRef(examData);
-  examDataRef.current = examData;
 
-  // ── Load exam
+  // ── Load exam ────────────────────────────────────────────
   const loadExam = useCallback(async () => {
     setSubmitLocked(false);
     setViolations(0);
     setShowWarning(false);
+    setEndsAt(null);
+    setTimeLeft(null);
     try {
-      const res = await fetch('/api/exam');
+      const res  = await fetch('/api/exam');
       const data = await res.json();
-
       if (res.status === 401) { router.replace('/'); return; }
-      if (res.status === 409) {
-        setErrorMsg(data.error || 'You have already taken this exam.');
-        setStatus('done');
-        return;
-      }
-      if (!res.ok) {
-        setErrorMsg(data.error || 'Could not load exam.');
-        setStatus('error');
-        return;
-      }
+      if (res.status === 409) { setErrorMsg(data.error || 'You have already taken this exam.'); setStatus('done'); return; }
+      if (!res.ok)             { setErrorMsg(data.error || 'Could not load exam.'); setStatus('error'); return; }
+      // If a timer was already running (page refresh mid-exam), restore it
+      if (data.endsAt) setEndsAt(data.endsAt);
       setExamData(data);
       setStatus('taking');
     } catch {
@@ -96,14 +97,40 @@ export default function ExamPage() {
 
   useEffect(() => { loadExam(); }, [loadExam]);
 
-  function setAnswer(questionId: string, value: string) {
-    setAnswers((prev) => ({ ...prev, [questionId]: value }));
+  // ── Start timer on first answer ──────────────────────────
+  const timerStarted = useRef(false);
+  async function startTimer(examId: string, mockMode: boolean) {
+    if (timerStarted.current || mockMode) return;
+    timerStarted.current = true;
+    try {
+      const res  = await fetch('/api/exam/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ examId }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.endsAt) setEndsAt(data.endsAt);
+      }
+    } catch { /* non-critical */ }
   }
 
-  // ── Countdown timer
+  function setAnswer(questionId: string, value: string) {
+    setAnswers((prev) => {
+      const wasEmpty = Object.keys(prev).length === 0;
+      const next     = { ...prev, [questionId]: value };
+      // Trigger timer on very first answer
+      if (wasEmpty && examDataRef.current && !examDataRef.current.mockMode) {
+        startTimer(examDataRef.current.exam.id, examDataRef.current.mockMode);
+      }
+      return next;
+    });
+  }
+
+  // ── Countdown timer (only runs when endsAt is set and not mock) ─
   useEffect(() => {
-    if (!examData || status !== 'taking') return;
-    const endsAtMs = new Date(examData.endsAt).getTime();
+    if (!examData || examData.mockMode || !endsAt || status !== 'taking') return;
+    const endsAtMs = new Date(endsAt).getTime();
 
     const tick = () => {
       const remaining = Math.max(0, Math.round((endsAtMs - Date.now()) / 1000));
@@ -117,66 +144,102 @@ export default function ExamPage() {
     tick();
     const interval = setInterval(tick, 1000);
     return () => clearInterval(interval);
-  }, [examData, status]);
+  }, [examData, endsAt, status]);
 
-  // ── Proctoring: tab-switch / window blur detection
-  // Skipped entirely in mock mode.
+  // ── Student idle logout (10 min of no interaction) ───────
+  useEffect(() => {
+    if (status !== 'taking') return;
+
+    let idleTimer: ReturnType<typeof setTimeout>;
+    let warnTimer: ReturnType<typeof setTimeout>;
+    let countInterval: ReturnType<typeof setInterval>;
+
+    const hideWarn = () => {
+      setShowIdleWarn(false);
+      clearInterval(countInterval);
+    };
+
+    const doLogout = async () => {
+      hideWarn();
+      await fetch('/api/auth/logout', { method: 'POST' });
+      router.push('/');
+    };
+
+    const reset = () => {
+      clearTimeout(idleTimer);
+      clearTimeout(warnTimer);
+      hideWarn();
+
+      warnTimer = setTimeout(() => {
+        setIdleCountdown(Math.round(IDLE_WARN_MS / 1000));
+        setShowIdleWarn(true);
+        let secs = Math.round(IDLE_WARN_MS / 1000);
+        countInterval = setInterval(() => {
+          secs -= 1;
+          setIdleCountdown(secs);
+          if (secs <= 0) clearInterval(countInterval);
+        }, 1000);
+      }, IDLE_MS - IDLE_WARN_MS);
+
+      idleTimer = setTimeout(doLogout, IDLE_MS);
+    };
+
+    const events = ['mousemove','mousedown','keydown','touchstart','scroll','click'];
+    events.forEach(e => window.addEventListener(e, reset, { passive: true }));
+    reset();
+
+    return () => {
+      clearTimeout(idleTimer);
+      clearTimeout(warnTimer);
+      clearInterval(countInterval);
+      events.forEach(e => window.removeEventListener(e, reset));
+    };
+  }, [status, router]);
+
+  // ── Proctoring ───────────────────────────────────────────
   useEffect(() => {
     if (!examData || examData.mockMode || status !== 'taking') return;
 
     async function handleViolation() {
-      // Cooldown prevents double-fire from visibility+blur both triggering
       if (violationCooldown.current) return;
       violationCooldown.current = true;
       setTimeout(() => { violationCooldown.current = false; }, 1500);
 
-      // Record server-side
       let serverViolations = violationsRef.current + 1;
       try {
         const res = await fetch('/api/exam/violation', { method: 'POST' });
-        if (res.ok) {
-          const d = await res.json();
-          if (!d.mockMode) serverViolations = d.violations;
-        }
-      } catch { /* network error — use local count */ }
+        if (res.ok) { const d = await res.json(); if (!d.mockMode) serverViolations = d.violations; }
+      } catch { /* use local */ }
 
       setViolations(serverViolations);
-
       if (serverViolations >= MAX_VIOLATIONS) {
-        // 2nd violation → auto-submit immediately
         submitExamRef.current(true, 'proctoring');
       } else {
-        // 1st violation → show warning overlay, freeze exam
         setShowWarning(true);
       }
     }
 
-    function onVisibilityChange() {
-      if (document.visibilityState === 'hidden') handleViolation();
-    }
-    function onBlur() { handleViolation(); }
-
-    document.addEventListener('visibilitychange', onVisibilityChange);
+    const onVisibility = () => { if (document.visibilityState === 'hidden') handleViolation(); };
+    const onBlur       = () => handleViolation();
+    document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('blur', onBlur);
     return () => {
-      document.removeEventListener('visibilitychange', onVisibilityChange);
+      document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('blur', onBlur);
     };
   }, [examData, status]);
 
-  // ── Submit
+  // ── Submit ───────────────────────────────────────────────
   async function submitExam(auto: boolean, reason?: string) {
-    if (!examDataRef.current || submitLocked) return;
+    if (!examDataRef.current || submitLockRef.current) return;
     setSubmitLocked(true);
 
     const currentAnswers = answersRef.current;
 
     if (!auto) {
-      const unanswered = examDataRef.current.questions.filter((q) => !currentAnswers[q.id]?.trim());
+      const unanswered = examDataRef.current.questions.filter(q => !currentAnswers[q.id]?.trim());
       if (unanswered.length > 0) {
-        const proceed = confirm(
-          `You have ${unanswered.length} unanswered question(s). Submit anyway? You cannot retake this exam.`
-        );
+        const proceed = confirm(`You have ${unanswered.length} unanswered question(s). Submit anyway?`);
         if (!proceed) { setSubmitLocked(false); return; }
       }
     }
@@ -184,18 +247,14 @@ export default function ExamPage() {
     setStatus('submitting');
 
     try {
-      const res = await fetch('/api/results', {
+      const res  = await fetch('/api/results', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ examId: examDataRef.current.exam.id, answers: currentAnswers }),
       });
       const data = await res.json();
 
-      if (!res.ok) {
-        setErrorMsg(data.error || 'Submission failed.');
-        setStatus('error');
-        return;
-      }
+      if (!res.ok) { setErrorMsg(data.error || 'Submission failed.'); setStatus('error'); return; }
 
       if (data.mockMode) {
         setMockResult({ score: data.score, totalPoints: data.totalPoints, breakdown: data.breakdown });
@@ -217,68 +276,62 @@ export default function ExamPage() {
     router.push('/');
   }
 
-  // ── Loading
-  if (status === 'loading') {
-    return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-        <div className="text-center space-y-3">
-          <div className="w-10 h-10 border-4 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto" />
-          <p className="text-gray-500 text-sm">Loading your exam…</p>
-        </div>
-      </div>
-    );
-  }
+  // ── Derived display values ───────────────────────────────
+  const minutesLeft  = timeLeft !== null ? Math.floor(timeLeft / 60) : 0;
+  const secondsLeft  = timeLeft !== null ? timeLeft % 60 : 0;
+  const timerDisplay = endsAt && !examData?.mockMode
+    ? `${String(minutesLeft).padStart(2,'0')}:${String(secondsLeft).padStart(2,'0')}`
+    : null;
+  const urgent = timeLeft !== null && timeLeft <= 5 * 60;
 
-  // ── Error
-  if (status === 'error') {
-    return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
-        <div className="bg-white rounded-2xl shadow-sm border border-red-200 p-8 max-w-sm w-full text-center">
-          <div className="w-12 h-12 bg-red-100 rounded-full flex items-center justify-center mx-auto mb-4">
-            <svg className="w-6 h-6 text-red-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-            </svg>
-          </div>
-          <h2 className="text-lg font-semibold text-gray-900 mb-2">Something went wrong</h2>
-          <p className="text-gray-500 text-sm mb-6">{errorMsg}</p>
-          <button onClick={() => router.push('/')}
-            className="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-6 py-2.5 rounded-lg">
-            Back to Home
-          </button>
-        </div>
-      </div>
-    );
-  }
+  // ════════════════════════════════════════════════════════
+  // RENDER STATES
+  // ════════════════════════════════════════════════════════
 
-  // ── Already taken
-  if (status === 'done') {
-    return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
-        <div className="bg-white rounded-2xl shadow-sm border border-gray-200 p-8 max-w-sm w-full text-center">
-          <div className="w-12 h-12 bg-blue-100 rounded-full flex items-center justify-center mx-auto mb-4">
-            <svg className="w-6 h-6 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
-          </div>
-          <h2 className="text-lg font-semibold text-gray-900 mb-2">Exam already completed</h2>
-          <p className="text-gray-500 text-sm mb-6">
-            {errorMsg || 'You have already taken this exam. Your submission has been recorded.'}
-          </p>
-          <p className="text-xs text-gray-400 mb-6">Retakes are not allowed. Scores are handled by the administrator.</p>
-          <button onClick={handleLogout}
-            className="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-6 py-2.5 rounded-lg">
-            Log out
-          </button>
-        </div>
+  if (status === 'loading') return (
+    <div className="min-h-screen bg-gray-50 flex items-center justify-center">
+      <div className="text-center space-y-3">
+        <div className="w-10 h-10 border-4 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto" />
+        <p className="text-gray-500 text-sm">Loading your exam…</p>
       </div>
-    );
-  }
+    </div>
+  );
 
-  // ── Submitted
+  if (status === 'error') return (
+    <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl shadow-sm border border-red-200 p-8 max-w-sm w-full text-center">
+        <div className="w-12 h-12 bg-red-100 rounded-full flex items-center justify-center mx-auto mb-4">
+          <svg className="w-6 h-6 text-red-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </div>
+        <h2 className="text-lg font-semibold text-gray-900 mb-2">Something went wrong</h2>
+        <p className="text-gray-500 text-sm mb-6">{errorMsg}</p>
+        <button onClick={() => router.push('/')} className="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-6 py-2.5 rounded-lg">Back to Home</button>
+      </div>
+    </div>
+  );
+
+  if (status === 'done') return (
+    <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl shadow-sm border border-gray-200 p-8 max-w-sm w-full text-center">
+        <div className="w-12 h-12 bg-blue-100 rounded-full flex items-center justify-center mx-auto mb-4">
+          <svg className="w-6 h-6 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+          </svg>
+        </div>
+        <h2 className="text-lg font-semibold text-gray-900 mb-2">Exam already completed</h2>
+        <p className="text-gray-500 text-sm mb-6">{errorMsg || 'You have already taken this exam. Your submission has been recorded.'}</p>
+        <p className="text-xs text-gray-400 mb-6">Retakes are not allowed. Scores are handled by the administrator.</p>
+        <button onClick={handleLogout} className="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-6 py-2.5 rounded-lg">Log out</button>
+      </div>
+    </div>
+  );
+
   if (status === 'submitted') {
-    // Mock mode: show score + breakdown + retake
+    // Mock: show score + breakdown + retake
     if (mockResult) {
-      const pct = Math.round((mockResult.score / mockResult.totalPoints) * 100);
+      const pct    = Math.round((mockResult.score / mockResult.totalPoints) * 100);
       const passed = pct >= 75;
       return (
         <main className="min-h-screen bg-gray-50 py-10 px-4">
@@ -295,9 +348,7 @@ export default function ExamPage() {
               <div className="text-sm opacity-75 mt-2">{passed ? '🎉 Passed' : '📝 Keep practicing'}</div>
             </div>
             <div className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
-              <div className="px-6 py-4 border-b border-gray-100">
-                <h2 className="font-semibold text-gray-900">Answer Review</h2>
-              </div>
+              <div className="px-6 py-4 border-b border-gray-100"><h2 className="font-semibold text-gray-900">Answer Review</h2></div>
               <div className="divide-y divide-gray-100">
                 {mockResult.breakdown.map((item, idx) => (
                   <div key={item.questionId} className="px-6 py-4">
@@ -308,16 +359,8 @@ export default function ExamPage() {
                       <div className="flex-1 min-w-0">
                         <p className="text-sm text-gray-800 font-medium mb-1">{idx + 1}. {item.questionText}</p>
                         <div className="text-xs space-y-0.5">
-                          <p className="text-gray-500">Your answer:{' '}
-                            <span className={item.correct ? 'text-green-700 font-medium' : 'text-red-600 font-medium'}>
-                              {item.studentAnswer || '(no answer)'}
-                            </span>
-                          </p>
-                          {!item.correct && (
-                            <p className="text-gray-500">Correct answer:{' '}
-                              <span className="text-green-700 font-medium">{item.correctAnswer}</span>
-                            </p>
-                          )}
+                          <p className="text-gray-500">Your answer: <span className={item.correct ? 'text-green-700 font-medium' : 'text-red-600 font-medium'}>{item.studentAnswer || '(no answer)'}</span></p>
+                          {!item.correct && <p className="text-gray-500">Correct answer: <span className="text-green-700 font-medium">{item.correctAnswer}</span></p>}
                         </div>
                         <p className="text-xs text-gray-400 mt-1">{item.earned}/{item.points} pt{item.points !== 1 ? 's' : ''}</p>
                       </div>
@@ -327,69 +370,71 @@ export default function ExamPage() {
               </div>
             </div>
             <div className="flex gap-3">
-              <button
-                onClick={() => { setMockResult(null); setAnswers({}); setSubmitLocked(false); setStatus('loading'); }}
-                className="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-medium py-3 rounded-xl text-sm transition-colors">
-                Retake Exam
-              </button>
-              <button onClick={handleLogout}
-                className="px-6 border border-gray-200 hover:border-gray-300 text-gray-600 font-medium py-3 rounded-xl text-sm transition-colors">
-                Log out
-              </button>
+              <button onClick={() => { setMockResult(null); setAnswers({}); setSubmitLocked(false); timerStarted.current = false; setStatus('loading'); }}
+                className="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-medium py-3 rounded-xl text-sm transition-colors">Retake Exam</button>
+              <button onClick={handleLogout} className="px-6 border border-gray-200 hover:border-gray-300 text-gray-600 font-medium py-3 rounded-xl text-sm transition-colors">Log out</button>
             </div>
           </div>
         </main>
       );
     }
 
-    // Normal mode: score hidden
+    // Normal: score hidden
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
         <div className="bg-white rounded-2xl shadow-sm border border-gray-200 p-8 max-w-sm w-full text-center">
           <div className={`w-14 h-14 rounded-full flex items-center justify-center mx-auto mb-4 ${expired ? 'bg-amber-100' : 'bg-green-100'}`}>
-            {expired ? (
-              <svg className="w-8 h-8 text-amber-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-            ) : (
-              <svg className="w-8 h-8 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-              </svg>
-            )}
+            {expired
+              ? <svg className="w-8 h-8 text-amber-600" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+              : <svg className="w-8 h-8 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>
+            }
           </div>
-          <h2 className="text-lg font-semibold text-gray-900 mb-2">
-            {expired ? 'Time is up' : 'Exam submitted'}
-          </h2>
+          <h2 className="text-lg font-semibold text-gray-900 mb-2">{expired ? 'Time is up' : 'Exam submitted'}</h2>
           <p className="text-gray-500 text-sm mb-6">
             {expired
-              ? 'The 65 minutes ran out, so your exam was submitted automatically.'
+              ? 'Your time ran out and your exam was submitted automatically.'
               : 'Thank you, your answers have been recorded. Your score will be released by the administrator.'}
           </p>
           <p className="text-xs text-gray-400 mb-6">This exam can only be taken once.</p>
-          <button onClick={handleLogout}
-            className="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-6 py-2.5 rounded-lg">
-            Log out
-          </button>
+          <button onClick={handleLogout} className="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-6 py-2.5 rounded-lg">Log out</button>
         </div>
       </div>
     );
   }
 
-  // ── Exam taking
   if (!examData) return null;
 
-  const answeredCount = examData.questions.filter((q) => answers[q.id]?.trim()).length;
-  const totalQ = examData.questions.length;
-  const minutesLeft = timeLeft !== null ? Math.floor(timeLeft / 60) : 0;
-  const secondsLeft = timeLeft !== null ? timeLeft % 60 : 0;
-  const timerDisplay = timeLeft !== null
-    ? `${String(minutesLeft).padStart(2, '0')}:${String(secondsLeft).padStart(2, '0')}`
-    : '--:--';
-  const urgent = timeLeft !== null && timeLeft <= 5 * 60;
+  const answeredCount = examData.questions.filter(q => answers[q.id]?.trim()).length;
+  const totalQ        = examData.questions.length;
 
   return (
     <main className="min-h-screen bg-gray-50 py-8 px-4">
-      {/* ── Violation warning overlay — freezes the exam ───── */}
+
+      {/* ── Idle warning overlay ─────────────────────────── */}
+      {showIdleWarn && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl p-8 max-w-sm w-full text-center">
+            <div className="w-14 h-14 bg-amber-100 rounded-full flex items-center justify-center mx-auto mb-4">
+              <svg className="w-8 h-8 text-amber-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+            </div>
+            <h2 className="text-lg font-bold text-gray-900 mb-2">Still there?</h2>
+            <p className="text-gray-600 text-sm mb-2">You&apos;ve been inactive for {IDLE_MINUTES} minutes.</p>
+            <p className="text-amber-600 text-sm font-semibold mb-6">
+              You will be logged out in <span className="tabular-nums">{idleCountdown}</span>s.
+            </p>
+            <button
+              onClick={() => setShowIdleWarn(false)}
+              className="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-3 rounded-xl text-sm"
+            >
+              I&apos;m still here
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ── Violation warning overlay ────────────────────── */}
       {showWarning && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-xl p-8 max-w-sm w-full text-center">
@@ -400,17 +445,13 @@ export default function ExamPage() {
               </svg>
             </div>
             <h2 className="text-lg font-bold text-gray-900 mb-2">Warning — Tab Switch Detected</h2>
-            <p className="text-gray-600 text-sm mb-2">
-              You left the exam window. This has been recorded.
-            </p>
+            <p className="text-gray-600 text-sm mb-2">You left the exam window. This has been recorded.</p>
             <p className="text-red-600 text-sm font-semibold mb-6">
-              If you leave {MAX_VIOLATIONS - 1} more time{MAX_VIOLATIONS - 1 !== 1 ? 's' : ''}, your exam will be <span className="underline">automatically submitted</span> immediately.
+              {MAX_VIOLATIONS - violations} more violation{MAX_VIOLATIONS - violations !== 1 ? 's' : ''} will auto-submit your exam.
             </p>
-            <p className="text-xs text-gray-400 mb-6">Violation 1 of {MAX_VIOLATIONS}</p>
-            <button
-              onClick={() => setShowWarning(false)}
-              className="w-full bg-red-600 hover:bg-red-700 text-white font-semibold py-3 rounded-xl text-sm transition-colors"
-            >
+            <p className="text-xs text-gray-400 mb-6">Violation {violations} of {MAX_VIOLATIONS}</p>
+            <button onClick={() => setShowWarning(false)}
+              className="w-full bg-red-600 hover:bg-red-700 text-white font-semibold py-3 rounded-xl text-sm">
               I understand — resume exam
             </button>
           </div>
@@ -418,6 +459,7 @@ export default function ExamPage() {
       )}
 
       <div className="max-w-2xl mx-auto space-y-6">
+
         {/* Mock mode banner */}
         {examData.mockMode && (
           <div className="bg-amber-50 border border-amber-300 rounded-2xl px-5 py-3 flex items-center gap-3">
@@ -425,44 +467,54 @@ export default function ExamPage() {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01M12 3a9 9 0 110 18A9 9 0 0112 3z" />
             </svg>
             <p className="text-sm text-amber-700 font-medium">
-              Mock Exam Mode — correct answers will be shown after submission. Retakes are allowed.
+              Mock Exam Mode — correct answers will be shown after submission. Retakes are allowed. No time limit.
             </p>
           </div>
         )}
 
-        {/* Sticky countdown */}
-        <div className={`sticky top-0 z-10 rounded-2xl px-6 py-3 shadow-md flex items-center justify-between ${urgent ? 'bg-red-600 text-white' : 'bg-blue-600 text-white'}`}>
-          <div className="flex items-center gap-2 text-sm">
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+        {/* Sticky timer bar (hidden in mock mode and before first answer) */}
+        {timerDisplay !== null && (
+          <div className={`sticky top-0 z-10 rounded-2xl px-6 py-3 shadow-md flex items-center justify-between ${urgent ? 'bg-red-600 text-white' : 'bg-blue-600 text-white'}`}>
+            <div className="flex items-center gap-2 text-sm">
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+              <span className="font-medium">Time remaining</span>
+            </div>
+            <div className="flex items-center gap-4">
+              {violations > 0 && (
+                <span className="text-xs font-semibold bg-white/20 px-2 py-0.5 rounded-full">
+                  ⚠ {violations}/{MAX_VIOLATIONS} violation{violations !== 1 ? 's' : ''}
+                </span>
+              )}
+              <div className="font-mono text-2xl font-bold tabular-nums">{timerDisplay}</div>
+            </div>
+          </div>
+        )}
+
+        {/* "Timer starts on first answer" notice — only in normal mode before first answer */}
+        {!examData.mockMode && !timerDisplay && (
+          <div className="bg-blue-50 border border-blue-200 rounded-2xl px-5 py-3 flex items-center gap-3">
+            <svg className="w-5 h-5 text-blue-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
-            <span className="font-medium">Time remaining</span>
+            <p className="text-sm text-blue-700 font-medium">
+              You have <strong>{examData.durationMinutes} minutes</strong>. The timer starts when you answer your first question.
+            </p>
           </div>
-          <div className="flex items-center gap-4">
-            {/* Violation indicator — only shown in real exam mode after a warning */}
-            {!examData.mockMode && violations > 0 && (
-              <span className="text-xs font-semibold bg-white/20 px-2 py-0.5 rounded-full">
-                ⚠ {violations}/{MAX_VIOLATIONS} violation{violations !== 1 ? 's' : ''}
-              </span>
-            )}
-            <div className="font-mono text-2xl font-bold tabular-nums">{timerDisplay}</div>
-          </div>
-        </div>
+        )}
 
         {/* Header */}
         <div className="bg-white rounded-2xl shadow-sm border border-gray-200 px-6 py-5">
           <div className="flex items-start justify-between gap-4">
             <div>
               <h1 className="text-lg font-bold text-gray-900">{examData.exam.title}</h1>
-              {examData.exam.description && (
-                <p className="text-sm text-gray-500 mt-0.5">{examData.exam.description}</p>
-              )}
-              <p className="text-sm text-gray-500 mt-1">
-                Section <strong>{examData.section}</strong> · {examData.studentName}
-              </p>
+              {examData.exam.description && <p className="text-sm text-gray-500 mt-0.5">{examData.exam.description}</p>}
+              <p className="text-sm text-gray-500 mt-1">Section <strong>{examData.section}</strong> · {examData.studentName}</p>
               <p className="text-xs text-gray-400 mt-1">
-                You have {examData.durationMinutes} minutes.
-                {!examData.mockMode && ' Do not switch tabs or windows — your exam will be auto-submitted.'}
+                {examData.mockMode
+                  ? 'Mock mode — retakes allowed, no time limit.'
+                  : `${examData.durationMinutes}-minute exam. Do not switch tabs or windows.`}
               </p>
             </div>
             <div className="text-right flex-shrink-0">
@@ -471,10 +523,8 @@ export default function ExamPage() {
             </div>
           </div>
           <div className="mt-4 bg-gray-100 rounded-full h-1.5">
-            <div
-              className="bg-blue-600 h-1.5 rounded-full transition-all"
-              style={{ width: `${totalQ > 0 ? (answeredCount / totalQ) * 100 : 0}%` }}
-            />
+            <div className="bg-blue-600 h-1.5 rounded-full transition-all"
+              style={{ width: `${totalQ > 0 ? (answeredCount / totalQ) * 100 : 0}%` }} />
           </div>
         </div>
 
@@ -482,15 +532,13 @@ export default function ExamPage() {
         {examData.questions.map((q, idx) => (
           <div key={q.id} className="bg-white rounded-2xl shadow-sm border border-gray-200 px-6 py-5">
             <div className="flex items-start gap-3 mb-4">
-              <span className="flex-shrink-0 w-7 h-7 bg-blue-50 text-blue-700 text-xs font-bold rounded-full flex items-center justify-center">
-                {idx + 1}
-              </span>
+              <span className="flex-shrink-0 w-7 h-7 bg-blue-50 text-blue-700 text-xs font-bold rounded-full flex items-center justify-center">{idx + 1}</span>
               <p className="text-sm text-gray-800 font-medium leading-relaxed">{q.question_text}</p>
             </div>
 
             {q.question_type === 'mc' && q.choices && (
               <div className="space-y-2 ml-10">
-                {q.choices.map((choice) => (
+                {q.choices.map(choice => (
                   <label key={choice}
                     className={`flex items-center gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${answers[q.id] === choice ? 'bg-blue-50 border-blue-400' : 'bg-gray-50 border-gray-200 hover:border-gray-300'}`}>
                     <input type="radio" name={q.id} value={choice} checked={answers[q.id] === choice}
@@ -503,7 +551,7 @@ export default function ExamPage() {
 
             {q.question_type === 'tf' && (
               <div className="flex gap-3 ml-10">
-                {['True', 'False'].map((opt) => (
+                {['True','False'].map(opt => (
                   <label key={opt}
                     className={`flex items-center gap-2 px-5 py-2.5 rounded-xl border cursor-pointer transition-colors ${answers[q.id] === opt ? 'bg-blue-50 border-blue-400 text-blue-700' : 'bg-gray-50 border-gray-200 hover:border-gray-300 text-gray-700'}`}>
                     <input type="radio" name={q.id} value={opt} checked={answers[q.id] === opt}
@@ -534,9 +582,7 @@ export default function ExamPage() {
               {answeredCount === totalQ ? 'All questions answered!' : `${totalQ - answeredCount} question(s) unanswered`}
             </span>
           </div>
-          <button
-            onClick={() => submitExam(false)}
-            disabled={status === 'submitting'}
+          <button onClick={() => submitExam(false)} disabled={status === 'submitting'}
             className="w-full bg-green-600 hover:bg-green-700 disabled:opacity-60 disabled:cursor-not-allowed text-white font-semibold py-3 rounded-xl text-sm transition-colors">
             {status === 'submitting' ? 'Submitting…' : 'Submit Exam'}
           </button>
@@ -544,6 +590,7 @@ export default function ExamPage() {
             {examData.mockMode ? 'Mock mode — you can retake after submitting.' : 'Once submitted, you cannot retake this exam.'}
           </p>
         </div>
+
       </div>
     </main>
   );

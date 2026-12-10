@@ -5,54 +5,67 @@ import { isCorrect, resolveAnswer } from '@/lib/grade';
 
 export const dynamic = 'force-dynamic';
 
-const EXAM_DURATION_MINUTES = 65;
 const SUBMIT_GRACE_SECONDS = 60;
 
 export async function POST(req: NextRequest) {
   const session = await getSession();
-  if (!session || session.role !== 'student' || !session.sectionId) {
+  if (!session || session.role !== 'student' || !session.sectionId)
     return NextResponse.json({ error: 'You must be logged in as a student to submit an exam.' }, { status: 401 });
-  }
 
   const { examId, answers } = await req.json();
-  if (!examId || !answers) {
+  if (!examId || !answers)
     return NextResponse.json({ error: 'Missing required fields.' }, { status: 400 });
-  }
 
-  // Check mock mode.
-  const settingsRows = await sql`SELECT mock_exam_mode FROM settings WHERE id = 1 LIMIT 1`;
-  const mockMode: boolean = settingsRows[0]?.mock_exam_mode ?? false;
+  // Per-section mock mode
+  const sectionRows = await sql`
+    SELECT mock_exam_mode, exam_duration_minutes FROM sections WHERE id = ${session.sectionId} LIMIT 1`;
+  const mockMode: boolean = sectionRows[0]?.mock_exam_mode ?? false;
 
-  // The exam must be the one assigned to the student's section.
-  const assignment = await sql`SELECT exam_id FROM section_exam WHERE section_id = ${session.sectionId} AND exam_id = ${examId} LIMIT 1`;
-  if (assignment.length === 0) return NextResponse.json({ error: 'Invalid exam for your section.' }, { status: 400 });
+  // Global duration fallback
+  const settingsRows = await sql`SELECT exam_duration_minutes FROM settings WHERE id = 1 LIMIT 1`;
+  const globalDuration: number = settingsRows[0]?.exam_duration_minutes ?? 65;
+  const durationMinutes: number = sectionRows[0]?.exam_duration_minutes ?? globalDuration;
+
+  // Exam must be assigned to this section
+  const assignment = await sql`
+    SELECT exam_id FROM section_exam WHERE section_id = ${session.sectionId} AND exam_id = ${examId} LIMIT 1`;
+  if (assignment.length === 0)
+    return NextResponse.json({ error: 'Invalid exam for your section.' }, { status: 400 });
 
   if (!mockMode) {
-    // One attempt only in normal mode.
-    const attempts = await sql`SELECT id FROM results WHERE student_id = ${session.userId} AND exam_id = ${examId} LIMIT 1`;
-    if (attempts.length > 0) {
+    const attempts = await sql`
+      SELECT id FROM results WHERE student_id = ${session.userId} AND exam_id = ${examId} LIMIT 1`;
+    if (attempts.length > 0)
       return NextResponse.json({ error: 'You have already taken this exam.' }, { status: 409 });
-    }
   }
 
-  // Make sure an attempt start exists, then enforce the deadline (normal mode only).
-  await sql`
-    INSERT INTO exam_attempts (student_id, exam_id, section_id)
-    VALUES (${session.userId}, ${examId}, ${session.sectionId})
-    ON CONFLICT (student_id, exam_id) DO NOTHING
-  `;
-  const attemptRows = await sql`SELECT started_at FROM exam_attempts WHERE student_id = ${session.userId} AND exam_id = ${examId} LIMIT 1`;
-  const deadline = new Date(new Date(attemptRows[0].started_at).getTime() + EXAM_DURATION_MINUTES * 60 * 1000 + SUBMIT_GRACE_SECONDS * 1000);
-
-  const questions = await sql`SELECT id, question_text, question_type, choices, answer, points FROM questions WHERE exam_id = ${examId}`;
-
+  // Deadline enforcement (normal mode only; mock has no timer)
   let effectiveAnswers = answers;
   let timeExpired = false;
 
-  if (!mockMode && Date.now() > deadline.getTime()) {
-    effectiveAnswers = {};
-    timeExpired = true;
+  if (!mockMode) {
+    const attemptRows = await sql`
+      SELECT started_at FROM exam_attempts
+      WHERE student_id = ${session.userId} AND exam_id = ${examId} LIMIT 1`;
+
+    if (attemptRows.length > 0) {
+      const deadline = new Date(
+        new Date(attemptRows[0].started_at).getTime() +
+          durationMinutes * 60 * 1000 +
+          SUBMIT_GRACE_SECONDS * 1000,
+      );
+      if (Date.now() > deadline.getTime()) {
+        effectiveAnswers = {};
+        timeExpired = true;
+      }
+    }
+    // If no attempt row yet (student somehow submitted without answering anything),
+    // just accept the empty submission — no deadline to enforce.
   }
+
+  const questions = await sql`
+    SELECT id, question_text, question_type, choices, answer, points
+    FROM questions WHERE exam_id = ${examId}`;
 
   let score = 0;
   let totalPoints = 0;
@@ -74,37 +87,31 @@ export async function POST(req: NextRequest) {
   });
 
   if (mockMode) {
-    // In mock mode: delete any previous result so the student can submit again.
     await sql`DELETE FROM results WHERE student_id = ${session.userId} AND exam_id = ${examId}`;
   }
 
   try {
     await sql`
       INSERT INTO results (student_name, section_id, exam_id, score, total_points, answers, student_id)
-      VALUES (${(session.fullName || session.username).trim()}, ${session.sectionId}, ${examId}, ${score}, ${totalPoints}, ${JSON.stringify(effectiveAnswers)}, ${session.userId})
-    `;
+      VALUES (
+        ${(session.fullName || session.username).trim()},
+        ${session.sectionId}, ${examId}, ${score}, ${totalPoints},
+        ${JSON.stringify(effectiveAnswers)}, ${session.userId}
+      )`;
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
-    if (msg.includes('uq_results_student_exam') || msg.includes('duplicate key')) {
+    if (msg.includes('uq_results_student_exam') || msg.includes('duplicate key'))
       return NextResponse.json({ error: 'You have already taken this exam.' }, { status: 409 });
-    }
     return NextResponse.json({ error: 'Submission failed. Please try again.' }, { status: 500 });
   }
 
-  // Also clear the attempt row in mock mode so the timer resets on next visit.
   if (mockMode) {
+    // Clear attempt so timer resets on next retake
     await sql`DELETE FROM exam_attempts WHERE student_id = ${session.userId} AND exam_id = ${examId}`;
-  }
-
-  if (mockMode) {
-    // Mock mode: show the full breakdown with correct answers and score.
     return NextResponse.json({ ok: true, mockMode: true, score, totalPoints, breakdown });
   }
 
-  if (timeExpired) {
-    return NextResponse.json({ ok: true, expired: true });
-  }
-  return NextResponse.json({ ok: true });
+  return NextResponse.json({ ok: true, ...(timeExpired ? { expired: true } : {}) });
 }
 
 export async function GET(req: NextRequest) {
