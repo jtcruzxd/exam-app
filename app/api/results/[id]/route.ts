@@ -5,14 +5,16 @@ import { isCorrect, resolveAnswer } from '@/lib/grade';
 
 export const dynamic = 'force-dynamic';
 
-/** GET /api/results/:id — full result with student answers + correct answers (admin only) */
+/** GET /api/results/:id — full result with student answers + correct answers (admin or examiner) */
 export async function GET(_req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getSession();
-  if (!session || session.role !== 'admin') return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (!session || (session.role !== 'admin' && session.role !== 'examiner'))
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   const rows = await sql`
     SELECT
       r.id, r.student_name, r.score, r.total_points, r.submitted_at, r.answers,
+      r.section_id,
       s.name  AS section_name,
       e.id    AS exam_id,
       e.title AS exam_title
@@ -25,7 +27,15 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
   if (rows.length === 0) return NextResponse.json({ error: 'Result not found.' }, { status: 404 });
   const result = rows[0];
 
-  // Load questions in sort_order so the paper mirrors exam order
+  // Examiners can only view results for their assigned sections
+  if (session.role === 'examiner') {
+    const allowed = await sql`
+      SELECT section_id FROM examiner_sections
+      WHERE user_id = ${session.userId} AND section_id = ${result.section_id} LIMIT 1`;
+    if (allowed.length === 0)
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  }
+
   const questions = await sql`
     SELECT id, question_text, question_type, choices, answer, points, sort_order
     FROM questions WHERE exam_id = ${result.exam_id} ORDER BY sort_order
