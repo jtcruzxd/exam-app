@@ -19,13 +19,20 @@ export default function AdminNav({ username }: { username: string }) {
   const [open, setOpen]       = useState(false);
   const [isMobile, setIsMobile] = useState(false);
 
-  // Detect mobile after hydration so SSR doesn't mismatch
+  // Detect mobile after hydration so SSR doesn't mismatch.
+  // Covers portrait AND landscape on phones: treat as mobile when
+  // width < 1024px OR (width < 1024px and height < 600px for landscape phones).
   useEffect(() => {
-    const mq = window.matchMedia('(max-width: 767px)');
-    setIsMobile(mq.matches);
-    const handler = (e: MediaQueryListEvent) => setIsMobile(e.matches);
-    mq.addEventListener('change', handler);
-    return () => mq.removeEventListener('change', handler);
+    function check() {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      // Mobile/tablet portrait: width under 1024
+      // Landscape phone: width under 1024 or height under 500 (phone on its side)
+      setIsMobile(w < 1024 || h < 500);
+    }
+    check();
+    window.addEventListener('resize', check);
+    return () => window.removeEventListener('resize', check);
   }, []);
 
   // Close drawer when navigating

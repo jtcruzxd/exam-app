@@ -146,6 +146,9 @@ export default function ExamPage() {
     });
   }
 
+  // Reset timeLeft whenever endsAt changes (new session / retake)
+  useEffect(() => { setTimeLeft(null); }, [endsAt]);
+
   // ── Countdown timer (only runs when endsAt is set and not mock) ─
   useEffect(() => {
     if (!examData || examData.mockMode || !endsAt || status !== 'taking') return;
@@ -308,7 +311,10 @@ export default function ExamPage() {
   // ── Derived display values ───────────────────────────────
   const minutesLeft  = timeLeft !== null ? Math.floor(timeLeft / 60) : 0;
   const secondsLeft  = timeLeft !== null ? timeLeft % 60 : 0;
-  const timerDisplay = endsAt && !examData?.mockMode
+  // Only show the bar once timeLeft has been computed by the first tick.
+  // endsAt alone is not enough — there's a ~1s gap before the first tick fires
+  // which causes the display to show 99999 or 00:00 briefly.
+  const timerDisplay = (endsAt && !examData?.mockMode && timeLeft !== null)
     ? `${String(minutesLeft).padStart(2,'0')}:${String(secondsLeft).padStart(2,'0')}`
     : null;
   const urgent = timeLeft !== null && timeLeft <= 5 * 60;

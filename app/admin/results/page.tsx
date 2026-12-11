@@ -275,7 +275,8 @@ export default function ResultsPage() {
             {results.length === 0 ? 'No results yet.' : 'No results match the selected filters.'}
           </div>
         ) : (
-          <table className="w-full text-sm">
+          <div className="overflow-x-auto">
+          <table className="w-full text-sm min-w-[700px]">
             <thead className="bg-gray-50 border-b border-gray-200">
               <tr>
                 <th className="text-left px-5 py-3 font-medium text-gray-600">Student</th>
@@ -332,6 +333,7 @@ export default function ResultsPage() {
               })}
             </tbody>
           </table>
+          </div>
         )}
       </div>
     </div>

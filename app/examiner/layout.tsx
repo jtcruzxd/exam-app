@@ -14,7 +14,7 @@ export default async function ExaminerLayout({ children }: { children: React.Rea
   return (
     <div className="flex min-h-screen bg-gray-50">
       <ExaminerNav username={session.username} role={session.role} />
-      <main className="flex-1 overflow-auto p-8">{children}</main>
+      <main className="flex-1 overflow-auto p-4 pt-16 md:p-8 md:pt-8">{children}</main>
     </div>
   );
 }

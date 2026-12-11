@@ -135,7 +135,8 @@ export default function SectionsPage() {
         {sections.length === 0 ? (
           <div className="px-6 py-10 text-center text-gray-400 text-sm">No sections yet.</div>
         ) : (
-          <table className="w-full text-sm">
+          <div className="overflow-x-auto">
+          <table className="w-full text-sm min-w-[600px]">
             <thead className="bg-gray-50 border-b border-gray-200">
               <tr>
                 <th className="text-left px-5 py-3 font-medium text-gray-600">Section</th>
@@ -227,6 +228,7 @@ export default function SectionsPage() {
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </div>
     </div>
