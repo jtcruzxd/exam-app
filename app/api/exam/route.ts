@@ -32,6 +32,21 @@ export async function GET() {
   const durationMinutes: number = section.exam_duration_minutes ?? globalDuration;
 
   // --- exam assignment ---
+  // Check whether the student has a per-student exam override first.
+  const overrideColCheck = await sql`
+    SELECT column_name FROM information_schema.columns
+    WHERE table_name = 'app_users' AND column_name = 'override_exam_id'
+  `;
+  const hasOverrideCol = overrideColCheck.length > 0;
+
+  let resolvedExamId: string | null = null;
+
+  if (hasOverrideCol) {
+    const overrideRow = await sql`
+      SELECT override_exam_id FROM app_users WHERE id = ${session.userId} LIMIT 1`;
+    resolvedExamId = overrideRow[0]?.override_exam_id ?? null;
+  }
+
   // Guard: schedule columns may not exist yet if the migration hasn't run.
   const seColCheck = await sql`
     SELECT column_name FROM information_schema.columns
@@ -40,51 +55,57 @@ export async function GET() {
   `;
   const hasScheduleCols = seColCheck.length === 2;
 
-  const assignments = hasScheduleCols
-    ? await sql`SELECT exam_id, scheduled_open_at, scheduled_close_at FROM section_exam WHERE section_id = ${section.id} LIMIT 1`
-    : await sql`SELECT exam_id FROM section_exam WHERE section_id = ${section.id} LIMIT 1`;
+  // If no per-student override, fall back to the section assignment (with schedule check)
+  if (!resolvedExamId) {
+    const assignments = hasScheduleCols
+      ? await sql`SELECT exam_id, scheduled_open_at, scheduled_close_at FROM section_exam WHERE section_id = ${section.id} LIMIT 1`
+      : await sql`SELECT exam_id FROM section_exam WHERE section_id = ${section.id} LIMIT 1`;
 
-  if (assignments.length === 0)
-    return NextResponse.json(
-      { error: 'No exam has been assigned to your section yet.' },
-      { status: 404 },
-    );
-
-  // --- schedule enforcement (only when columns exist) ---
-  const assignment = assignments[0];
-  if (hasScheduleCols) {
-    const now = new Date();
-    const openAt  = assignment.scheduled_open_at  ? new Date(assignment.scheduled_open_at)  : null;
-    const closeAt = assignment.scheduled_close_at ? new Date(assignment.scheduled_close_at) : null;
-
-    if (openAt && now < openAt) {
+    if (assignments.length === 0)
       return NextResponse.json(
-        {
-          error: 'The exam has not opened yet.',
-          scheduledOpenAt: assignment.scheduled_open_at,
-          scheduledCloseAt: assignment.scheduled_close_at ?? null,
-          windowStatus: 'upcoming',
-          serverTime: now.toISOString(),
-        },
-        { status: 403 },
+        { error: 'No exam has been assigned to your section yet.' },
+        { status: 404 },
       );
+
+    const assignment = assignments[0];
+
+    // Schedule enforcement only applies to section-level assignments
+    if (hasScheduleCols) {
+      const now = new Date();
+      const openAt  = assignment.scheduled_open_at  ? new Date(assignment.scheduled_open_at)  : null;
+      const closeAt = assignment.scheduled_close_at ? new Date(assignment.scheduled_close_at) : null;
+
+      if (openAt && now < openAt) {
+        return NextResponse.json(
+          {
+            error: 'The exam has not opened yet.',
+            scheduledOpenAt: assignment.scheduled_open_at,
+            scheduledCloseAt: assignment.scheduled_close_at ?? null,
+            windowStatus: 'upcoming',
+            serverTime: now.toISOString(),
+          },
+          { status: 403 },
+        );
+      }
+      if (closeAt && now > closeAt) {
+        return NextResponse.json(
+          {
+            error: 'The exam window has closed.',
+            scheduledOpenAt: assignment.scheduled_open_at ?? null,
+            scheduledCloseAt: assignment.scheduled_close_at,
+            windowStatus: 'closed',
+            serverTime: now.toISOString(),
+          },
+          { status: 403 },
+        );
+      }
     }
-    if (closeAt && now > closeAt) {
-      return NextResponse.json(
-        {
-          error: 'The exam window has closed.',
-          scheduledOpenAt: assignment.scheduled_open_at ?? null,
-          scheduledCloseAt: assignment.scheduled_close_at,
-          windowStatus: 'closed',
-          serverTime: now.toISOString(),
-        },
-        { status: 403 },
-      );
-    }
+
+    resolvedExamId = assignment.exam_id;
   }
 
   const exams = await sql`
-    SELECT id, title, description FROM exams WHERE id = ${assignment.exam_id} LIMIT 1`;
+    SELECT id, title, description FROM exams WHERE id = ${resolvedExamId} LIMIT 1`;
   if (exams.length === 0)
     return NextResponse.json({ error: 'Exam not found.' }, { status: 404 });
   const exam = exams[0];

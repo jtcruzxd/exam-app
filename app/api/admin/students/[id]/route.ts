@@ -16,12 +16,33 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   if (!session || session.role !== 'admin')
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-  const { action } = await req.json();
+  const body = await req.json();
+  const { action } = body;
 
   const target = await sql`
     SELECT id FROM app_users WHERE id = ${params.id} AND role = 'student' LIMIT 1`;
   if (target.length === 0)
     return NextResponse.json({ error: 'Student not found.' }, { status: 404 });
+
+  // ── Assign (or clear) a per-student exam override ────────────────────────
+  if (action === 'assign-exam') {
+    // Check column exists (migration may not have run)
+    const col = await sql`
+      SELECT column_name FROM information_schema.columns
+      WHERE table_name = 'app_users' AND column_name = 'override_exam_id'
+    `;
+    if (col.length === 0)
+      return NextResponse.json({ error: 'Run the student-exam-override migration first.' }, { status: 400 });
+
+    const examId: string | null = body.examId ?? null;
+    if (examId) {
+      const exists = await sql`SELECT id FROM exams WHERE id = ${examId} LIMIT 1`;
+      if (exists.length === 0)
+        return NextResponse.json({ error: 'Exam not found.' }, { status: 404 });
+    }
+    await sql`UPDATE app_users SET override_exam_id = ${examId} WHERE id = ${params.id}`;
+    return NextResponse.json({ ok: true });
+  }
 
   // ── Full reset: delete result + attempt → student starts completely fresh ──
   if (action === 'reset-attempt') {
@@ -33,33 +54,23 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   // ── Violation reset: zero violations, remove auto-submit result,
   //    but KEEP the attempt row so the timer and saved answers are preserved ──
   if (action === 'reset-violations') {
-    // Delete the violation-auto-submitted result so the student can re-enter
-    await sql`
-      DELETE FROM results
-      WHERE student_id = ${params.id}`;
-
-    // Reset violation counter and clear the flag — keep started_at and saved_answers
+    await sql`DELETE FROM results WHERE student_id = ${params.id}`;
     await sql`
       UPDATE exam_attempts
       SET violations          = 0,
           violation_submitted = false
       WHERE student_id = ${params.id}`;
-
     return NextResponse.json({ ok: true });
   }
 
-  // ── Allow retake: mark the existing result as allow_retake=true so the
-  //    student can log in again and their old result + attempt are cleared
-  //    automatically at exam load time. ──────────────────────────────────
+  // ── Allow retake: mark the existing result as allow_retake=true ──────────
   if (action === 'allow-retake') {
-    // Check the column exists first
     const col = await sql`
       SELECT column_name FROM information_schema.columns
       WHERE table_name = 'results' AND column_name = 'allow_retake'
     `;
-    if (col.length === 0) {
+    if (col.length === 0)
       return NextResponse.json({ error: 'Run the exam-schedule migration first.' }, { status: 400 });
-    }
     await sql`UPDATE results SET allow_retake = true WHERE student_id = ${params.id}`;
     return NextResponse.json({ ok: true });
   }

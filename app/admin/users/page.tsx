@@ -22,6 +22,8 @@ interface Student {
   created_at: string;
   section_id: string | null;
   section_name: string | null;
+  override_exam_id: string | null;
+  override_exam_title: string | null;
   result_id: string | null;
   score: number | null;
   total_points: number | null;
@@ -31,6 +33,11 @@ interface Student {
   violations: number | null;
   violation_submitted: boolean | null;
   allow_retake: boolean | null;
+}
+
+interface Exam {
+  id: string;
+  title: string;
 }
 
 interface Section {
@@ -54,6 +61,7 @@ export default function UsersPage() {
 
   // ── Students state ────────────────────────────────────────
   const [students, setStudents] = useState<Student[]>([]);
+  const [exams, setExams]       = useState<Exam[]>([]);
   const [studentFilter, setStudentFilter] = useState('');
   const [resetting, setResetting] = useState<string | null>(null);
   const [resuming, setResuming]   = useState<string | null>(null);
@@ -64,14 +72,16 @@ export default function UsersPage() {
   const [error, setError] = useState('');
 
   const load = useCallback(async () => {
-    const [usersRes, secRes, studRes] = await Promise.all([
+    const [usersRes, secRes, studRes, examRes] = await Promise.all([
       fetch('/api/admin/users'),
       fetch('/api/sections'),
       fetch('/api/admin/students'),
+      fetch('/api/admin/exams'),
     ]);
     if (usersRes.ok) setExaminers(await usersRes.json());
     if (secRes.ok) setSections(await secRes.json());
     if (studRes.ok) setStudents(await studRes.json());
+    if (examRes.ok) setExams(await examRes.json());
   }, []);
 
   useEffect(() => { load(); }, [load]);
@@ -162,6 +172,17 @@ export default function UsersPage() {
     if (!res.ok) { flash(data.error || 'Failed.', true); }
     else { flash(`Retake granted for ${name}. Their old result will clear automatically when they log in.`); load(); }
     setRetaking(null);
+  }
+
+  async function assignExam(studentId: string, examId: string | null) {
+    const res = await fetch(`/api/admin/students/${studentId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'assign-exam', examId: examId || null }),
+    });
+    const data = await res.json();
+    if (!res.ok) { flash(data.error || 'Failed to assign exam.', true); }
+    else { flash(examId ? 'Exam assigned to student.' : 'Exam override cleared.'); load(); }
   }
 
   const filteredStudents = students.filter((s) => {
@@ -268,12 +289,13 @@ export default function UsersPage() {
               </div>
             ) : (
               <div className="overflow-x-auto">
-              <table className="w-full text-sm min-w-[750px]">
+              <table className="w-full text-sm min-w-[900px]">
                 <thead className="bg-gray-50 border-b border-gray-200">
                   <tr>
                     <th className="text-left px-5 py-3 font-medium text-gray-600">Full Name</th>
                     <th className="text-left px-5 py-3 font-medium text-gray-600">Username</th>
                     <th className="text-left px-5 py-3 font-medium text-gray-600">Section</th>
+                    <th className="text-left px-5 py-3 font-medium text-gray-600">Exam</th>
                     <th className="text-left px-5 py-3 font-medium text-gray-600">Status</th>
                     <th className="text-left px-5 py-3 font-medium text-gray-600">Score</th>
                     <th className="text-left px-5 py-3 font-medium text-gray-600">Registered</th>
@@ -315,6 +337,23 @@ export default function UsersPage() {
                             </span>
                           ) : (
                             <span className="text-gray-300 text-xs">—</span>
+                          )}
+                        </td>
+                        {/* Per-student exam override */}
+                        <td className="px-5 py-3">
+                          <select
+                            value={s.override_exam_id ?? ''}
+                            onChange={(e) => assignExam(s.id, e.target.value || null)}
+                            className="border border-gray-300 rounded-lg px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white max-w-[180px]"
+                            title="Override the section exam for this student"
+                          >
+                            <option value="">— Section default —</option>
+                            {exams.map((ex) => (
+                              <option key={ex.id} value={ex.id}>{ex.title}</option>
+                            ))}
+                          </select>
+                          {s.override_exam_id && (
+                            <p className="text-xs text-blue-600 mt-0.5 font-medium">▲ Override active</p>
                           )}
                         </td>
                         <td className="px-5 py-3">
