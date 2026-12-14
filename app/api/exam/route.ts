@@ -32,44 +32,55 @@ export async function GET() {
   const durationMinutes: number = section.exam_duration_minutes ?? globalDuration;
 
   // --- exam assignment ---
-  const assignments = await sql`
-    SELECT exam_id, scheduled_open_at, scheduled_close_at
-    FROM section_exam WHERE section_id = ${section.id} LIMIT 1`;
+  // Guard: schedule columns may not exist yet if the migration hasn't run.
+  const seColCheck = await sql`
+    SELECT column_name FROM information_schema.columns
+    WHERE table_name = 'section_exam'
+      AND column_name IN ('scheduled_open_at', 'scheduled_close_at')
+  `;
+  const hasScheduleCols = seColCheck.length === 2;
+
+  const assignments = hasScheduleCols
+    ? await sql`SELECT exam_id, scheduled_open_at, scheduled_close_at FROM section_exam WHERE section_id = ${section.id} LIMIT 1`
+    : await sql`SELECT exam_id FROM section_exam WHERE section_id = ${section.id} LIMIT 1`;
+
   if (assignments.length === 0)
     return NextResponse.json(
       { error: 'No exam has been assigned to your section yet.' },
       { status: 404 },
     );
 
-  // --- schedule enforcement ---
+  // --- schedule enforcement (only when columns exist) ---
   const assignment = assignments[0];
-  const now = new Date();
-  const openAt  = assignment.scheduled_open_at  ? new Date(assignment.scheduled_open_at)  : null;
-  const closeAt = assignment.scheduled_close_at ? new Date(assignment.scheduled_close_at) : null;
+  if (hasScheduleCols) {
+    const now = new Date();
+    const openAt  = assignment.scheduled_open_at  ? new Date(assignment.scheduled_open_at)  : null;
+    const closeAt = assignment.scheduled_close_at ? new Date(assignment.scheduled_close_at) : null;
 
-  if (openAt && now < openAt) {
-    return NextResponse.json(
-      {
-        error: 'The exam has not opened yet.',
-        scheduledOpenAt: assignment.scheduled_open_at,
-        scheduledCloseAt: assignment.scheduled_close_at ?? null,
-        windowStatus: 'upcoming',
-        serverTime: now.toISOString(),
-      },
-      { status: 403 },
-    );
-  }
-  if (closeAt && now > closeAt) {
-    return NextResponse.json(
-      {
-        error: 'The exam window has closed.',
-        scheduledOpenAt: assignment.scheduled_open_at ?? null,
-        scheduledCloseAt: assignment.scheduled_close_at,
-        windowStatus: 'closed',
-        serverTime: now.toISOString(),
-      },
-      { status: 403 },
-    );
+    if (openAt && now < openAt) {
+      return NextResponse.json(
+        {
+          error: 'The exam has not opened yet.',
+          scheduledOpenAt: assignment.scheduled_open_at,
+          scheduledCloseAt: assignment.scheduled_close_at ?? null,
+          windowStatus: 'upcoming',
+          serverTime: now.toISOString(),
+        },
+        { status: 403 },
+      );
+    }
+    if (closeAt && now > closeAt) {
+      return NextResponse.json(
+        {
+          error: 'The exam window has closed.',
+          scheduledOpenAt: assignment.scheduled_open_at ?? null,
+          scheduledCloseAt: assignment.scheduled_close_at,
+          windowStatus: 'closed',
+          serverTime: now.toISOString(),
+        },
+        { status: 403 },
+      );
+    }
   }
 
   const exams = await sql`
@@ -83,12 +94,19 @@ export async function GET() {
     // Mock mode: clear any stale attempt so timer restarts on /start
     await sql`DELETE FROM exam_attempts WHERE student_id = ${session.userId} AND exam_id = ${exam.id}`;
   } else {
-    // Normal mode: one attempt only — unless allow_retake is set for this student's result
-    const prev = await sql`
-      SELECT id, allow_retake FROM results
-      WHERE student_id = ${session.userId} AND exam_id = ${exam.id} LIMIT 1`;
+    // Check whether allow_retake column exists yet
+    const retakeColCheck = await sql`
+      SELECT column_name FROM information_schema.columns
+      WHERE table_name = 'results' AND column_name = 'allow_retake'
+    `;
+    const hasRetakeCol = retakeColCheck.length > 0;
+
+    const prev = hasRetakeCol
+      ? await sql`SELECT id, allow_retake FROM results WHERE student_id = ${session.userId} AND exam_id = ${exam.id} LIMIT 1`
+      : await sql`SELECT id FROM results WHERE student_id = ${session.userId} AND exam_id = ${exam.id} LIMIT 1`;
+
     if (prev.length > 0) {
-      if (prev[0].allow_retake) {
+      if (hasRetakeCol && prev[0].allow_retake) {
         // Admin granted a retake — clear old result and attempt so the student starts fresh
         await sql`DELETE FROM results       WHERE student_id = ${session.userId} AND exam_id = ${exam.id}`;
         await sql`DELETE FROM exam_attempts WHERE student_id = ${session.userId} AND exam_id = ${exam.id}`;

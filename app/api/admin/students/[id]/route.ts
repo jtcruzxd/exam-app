@@ -52,9 +52,15 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   //    student can log in again and their old result + attempt are cleared
   //    automatically at exam load time. ──────────────────────────────────
   if (action === 'allow-retake') {
-    await sql`
-      UPDATE results SET allow_retake = true
-      WHERE student_id = ${params.id}`;
+    // Check the column exists first
+    const col = await sql`
+      SELECT column_name FROM information_schema.columns
+      WHERE table_name = 'results' AND column_name = 'allow_retake'
+    `;
+    if (col.length === 0) {
+      return NextResponse.json({ error: 'Run the exam-schedule migration first.' }, { status: 400 });
+    }
+    await sql`UPDATE results SET allow_retake = true WHERE student_id = ${params.id}`;
     return NextResponse.json({ ok: true });
   }
 
