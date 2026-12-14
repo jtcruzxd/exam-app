@@ -112,8 +112,8 @@ export default function AdminNav({ username }: { username: string }) {
   // ── Desktop sidebar ───────────────────────────────────────
   if (!isMobile) {
     return (
-      <aside className="w-56 flex-shrink-0 bg-gray-900 min-h-screen flex flex-col">
-        <div className="px-5 py-5 border-b border-gray-700">
+      <aside className="fixed top-0 left-0 h-screen w-56 bg-gray-900 flex flex-col z-30 overflow-y-auto">
+        <div className="px-5 py-5 border-b border-gray-700 flex-shrink-0">
           <div className="text-white font-bold text-base leading-tight">Exam Admin</div>
           <div className="text-gray-400 text-xs mt-0.5 truncate">{username}</div>
         </div>

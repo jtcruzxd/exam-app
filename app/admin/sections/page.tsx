@@ -212,7 +212,7 @@ export default function SectionsPage() {
   }
 
   return (
-    <div className="max-w-5xl">
+    <div className="w-full">
       <h1 className="text-2xl font-bold text-gray-900 mb-6">Sections</h1>
 
       {/* Add section */}

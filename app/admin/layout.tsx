@@ -8,9 +8,10 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   if (!session || session.role !== 'admin') redirect('/login?from=admin');
 
   return (
-    <div className="flex min-h-screen bg-gray-50">
+    <div className="min-h-screen bg-gray-50">
       <AdminNav username={session.username} />
-      <main className="flex-1 overflow-auto p-4 pt-16 md:p-8 md:pt-8">
+      {/* ml-56 offsets the fixed 224px sidebar on desktop; on mobile the sidebar becomes a top bar */}
+      <main className="ml-0 lg:ml-56 min-h-screen p-4 pt-16 lg:p-8">
         {children}
       </main>
       {/* Auto-logout after 2 minutes of inactivity */}

@@ -179,7 +179,7 @@ export default function UsersPage() {
   const studentsWithViolations = students.filter((s) => (s.violations ?? 0) > 0).length;
 
   return (
-    <div className="max-w-5xl">
+    <div className="w-full">
       <h1 className="text-2xl font-bold text-gray-900 mb-6">Users</h1>
 
       {/* Tabs */}

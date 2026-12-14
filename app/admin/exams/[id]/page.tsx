@@ -201,7 +201,7 @@ export default function ExamEditorPage() {
   if (!exam) return <div className="text-red-500 text-sm">Exam not found.</div>;
 
   return (
-    <div className="max-w-3xl space-y-6">
+    <div className="w-full space-y-6">
       {/* Back */}
       <button onClick={() => router.push('/admin/exams')} className="text-sm text-blue-600 hover:underline">
         ← Back to Exams
