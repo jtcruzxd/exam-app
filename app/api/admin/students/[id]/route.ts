@@ -48,5 +48,15 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     return NextResponse.json({ ok: true });
   }
 
+  // ── Allow retake: mark the existing result as allow_retake=true so the
+  //    student can log in again and their old result + attempt are cleared
+  //    automatically at exam load time. ──────────────────────────────────
+  if (action === 'allow-retake') {
+    await sql`
+      UPDATE results SET allow_retake = true
+      WHERE student_id = ${params.id}`;
+    return NextResponse.json({ ok: true });
+  }
+
   return NextResponse.json({ error: 'Unknown action.' }, { status: 400 });
 }

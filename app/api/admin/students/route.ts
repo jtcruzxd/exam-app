@@ -21,6 +21,7 @@ export async function GET() {
       r.score,
       r.total_points,
       r.submitted_at,
+      r.allow_retake,
       ea.started_at         AS exam_started_at,
       ea.violations,
       ea.violation_submitted,

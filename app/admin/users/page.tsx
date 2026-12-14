@@ -30,6 +30,7 @@ interface Student {
   exam_title: string | null;
   violations: number | null;
   violation_submitted: boolean | null;
+  allow_retake: boolean | null;
 }
 
 interface Section {
@@ -56,6 +57,7 @@ export default function UsersPage() {
   const [studentFilter, setStudentFilter] = useState('');
   const [resetting, setResetting] = useState<string | null>(null);
   const [resuming, setResuming]   = useState<string | null>(null);
+  const [retaking, setRetaking]   = useState<string | null>(null);
 
   // ── Shared ────────────────────────────────────────────────
   const [success, setSuccess] = useState('');
@@ -146,6 +148,20 @@ export default function UsersPage() {
     if (!res.ok) { flash(data.error || 'Resume failed.', true); }
     else { flash(`${name} can now continue their exam from where they left off.`); load(); }
     setResuming(null);
+  }
+
+  async function allowRetake(id: string, name: string) {
+    if (!confirm(`Allow retake for "${name}"? They will be able to take the exam again. Their current result will be cleared once they start.`)) return;
+    setRetaking(id);
+    const res = await fetch(`/api/admin/students/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'allow-retake' }),
+    });
+    const data = await res.json();
+    if (!res.ok) { flash(data.error || 'Failed.', true); }
+    else { flash(`Retake granted for ${name}. Their old result will clear automatically when they log in.`); load(); }
+    setRetaking(null);
   }
 
   const filteredStudents = students.filter((s) => {
@@ -275,11 +291,16 @@ export default function UsersPage() {
                     const vCount = s.violations ?? 0;
                     const isResetting = resetting === s.id;
                     const isResuming  = resuming  === s.id;
+                    const isRetaking  = retaking  === s.id;
                     // Violation-stopped: has a result from auto-submit AND violation_submitted flag
                     const violationStopped = s.violation_submitted === true;
-                    // Can reset (full retake) if they have a result or active attempt
-                    const canReset = (hasResult || inProgress) && !violationStopped;
+                    // Retake pending: admin already marked allow_retake but student hasn't logged in yet
+                    const retakePending = s.allow_retake === true;
+                    // Can reset (full retake) if they have a result or active attempt (and not violation-stopped)
+                    const canReset = (hasResult || inProgress) && !violationStopped && !retakePending;
                     const canResume = violationStopped;
+                    // Can grant retake if they finished normally (not violation-stopped, not already pending)
+                    const canRetake = hasResult && !violationStopped && !retakePending;
 
                     return (
                       <tr key={s.id} className="hover:bg-gray-50">
@@ -325,6 +346,12 @@ export default function UsersPage() {
                                 {violationStopped && ' — stopped'}
                               </span>
                             )}
+                            {/* Retake pending badge */}
+                            {retakePending && (
+                              <span className="inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full w-fit bg-purple-100 text-purple-700">
+                                🔄 Retake granted
+                              </span>
+                            )}
                           </div>
                         </td>
                         <td className="px-5 py-3">
@@ -357,6 +384,17 @@ export default function UsersPage() {
                                 className="text-orange-500 hover:text-orange-700 disabled:opacity-40 text-xs font-semibold border border-orange-300 hover:border-orange-500 px-2 py-0.5 rounded-lg transition-colors"
                               >
                                 {isResuming ? 'Resuming…' : '▶ Resume'}
+                              </button>
+                            )}
+                            {/* Allow Retake — student who finished normally can take exam again */}
+                            {canRetake && (
+                              <button
+                                onClick={() => allowRetake(s.id, s.full_name || s.username)}
+                                disabled={isRetaking}
+                                title="Allow this student to retake the exam (failed / missed)"
+                                className="text-purple-600 hover:text-purple-800 disabled:opacity-40 text-xs font-semibold border border-purple-300 hover:border-purple-500 px-2 py-0.5 rounded-lg transition-colors"
+                              >
+                                {isRetaking ? 'Granting…' : '🔄 Retake'}
                               </button>
                             )}
                             {/* Reset — full retake from scratch */}

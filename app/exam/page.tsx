@@ -48,13 +48,18 @@ export default function ExamPage() {
   const router = useRouter();
   const [examData, setExamData]       = useState<ExamData | null>(null);
   const [answers, setAnswers]         = useState<Record<string, string>>({});
-  const [status, setStatus]           = useState<'loading'|'taking'|'submitting'|'submitted'|'done'|'error'>('loading');
+  const [status, setStatus]           = useState<'loading'|'taking'|'submitting'|'submitted'|'done'|'error'|'scheduled'|'closed'>('loading');
   const [errorMsg, setErrorMsg]       = useState('');
   const [expired, setExpired]         = useState(false);
   const [timeLeft, setTimeLeft]       = useState<number | null>(null);
   const [endsAt, setEndsAt]           = useState<string | null>(null); // set when timer starts
   const [submitLocked, setSubmitLocked] = useState(false);
   const [mockResult, setMockResult]   = useState<MockResult | null>(null);
+
+  // schedule state
+  const [scheduleOpenAt, setScheduleOpenAt]   = useState<string | null>(null);
+  const [scheduleCloseAt, setScheduleCloseAt] = useState<string | null>(null);
+  const [scheduleCountdown, setScheduleCountdown] = useState<string>('');
 
   // idle warning
   const [showIdleWarn, setShowIdleWarn] = useState(false);
@@ -85,6 +90,20 @@ export default function ExamPage() {
       const data = await res.json();
       if (res.status === 401) { router.replace('/'); return; }
       if (res.status === 409) { setErrorMsg(data.error || 'You have already taken this exam.'); setStatus('done'); return; }
+      if (res.status === 403) {
+        // Schedule gate
+        if (data.windowStatus === 'upcoming') {
+          setScheduleOpenAt(data.scheduledOpenAt ?? null);
+          setScheduleCloseAt(data.scheduledCloseAt ?? null);
+          setStatus('scheduled');
+        } else {
+          setScheduleOpenAt(data.scheduledOpenAt ?? null);
+          setScheduleCloseAt(data.scheduledCloseAt ?? null);
+          setErrorMsg(data.error || 'The exam window has closed.');
+          setStatus('closed');
+        }
+        return;
+      }
       if (!res.ok)             { setErrorMsg(data.error || 'Could not load exam.'); setStatus('error'); return; }
       // If a timer was already running (page refresh mid-exam), restore it
       if (data.endsAt) setEndsAt(data.endsAt);
@@ -319,6 +338,26 @@ export default function ExamPage() {
     : null;
   const urgent = timeLeft !== null && timeLeft <= 5 * 60;
 
+  // ── Schedule countdown (polls every second while waiting for exam to open) ─
+  useEffect(() => {
+    if (status !== 'scheduled' || !scheduleOpenAt) return;
+    function tick() {
+      const diff = Math.max(0, new Date(scheduleOpenAt!).getTime() - Date.now());
+      const h = Math.floor(diff / 3600000);
+      const m = Math.floor((diff % 3600000) / 60000);
+      const s = Math.floor((diff % 60000) / 1000);
+      const pad = (n: number) => String(n).padStart(2, '0');
+      setScheduleCountdown(h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`);
+      if (diff === 0) {
+        // Window just opened — reload the exam automatically
+        loadExam();
+      }
+    }
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [status, scheduleOpenAt, loadExam]);
+
   // ════════════════════════════════════════════════════════
   // RENDER STATES
   // ════════════════════════════════════════════════════════
@@ -328,6 +367,73 @@ export default function ExamPage() {
       <div className="text-center space-y-3">
         <div className="w-10 h-10 border-4 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto" />
         <p className="text-gray-500 text-sm">Loading your exam…</p>
+      </div>
+    </div>
+  );
+
+  if (status === 'scheduled') return (
+    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl shadow-md border border-gray-100 p-8 max-w-sm w-full text-center">
+        <div className="w-14 h-14 bg-amber-100 rounded-full flex items-center justify-center mx-auto mb-4">
+          <svg className="w-8 h-8 text-amber-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+          </svg>
+        </div>
+        <h2 className="text-lg font-bold text-gray-900 mb-2">Exam Not Open Yet</h2>
+        <p className="text-gray-500 text-sm mb-4">Your exam will open at:</p>
+        <div className="bg-blue-50 rounded-xl px-4 py-3 mb-4">
+          <p className="text-blue-800 font-semibold text-sm">
+            {scheduleOpenAt
+              ? new Date(scheduleOpenAt).toLocaleString('en-PH', {
+                  weekday: 'long', month: 'long', day: 'numeric', year: 'numeric',
+                  hour: '2-digit', minute: '2-digit',
+                })
+              : '—'}
+          </p>
+        </div>
+        {scheduleCountdown && (
+          <div className="mb-6">
+            <p className="text-xs text-gray-400 mb-1">Opens in</p>
+            <div className="font-mono text-3xl font-bold text-blue-600 tabular-nums">{scheduleCountdown}</div>
+          </div>
+        )}
+        {scheduleCloseAt && (
+          <p className="text-xs text-gray-400 mb-6">
+            Closes: {new Date(scheduleCloseAt).toLocaleString('en-PH', {
+              month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+            })}
+          </p>
+        )}
+        <p className="text-xs text-gray-400">This page will open the exam automatically when the time comes.</p>
+        <button onClick={handleLogout} className="mt-6 text-xs text-gray-400 hover:text-gray-600 underline">
+          Log out
+        </button>
+      </div>
+    </div>
+  );
+
+  if (status === 'closed') return (
+    <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl shadow-sm border border-red-200 p-8 max-w-sm w-full text-center">
+        <div className="w-12 h-12 bg-red-100 rounded-full flex items-center justify-center mx-auto mb-4">
+          <svg className="w-6 h-6 text-red-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m0-6v2m9 3a9 9 0 11-18 0 9 9 0 0118 0z" />
+          </svg>
+        </div>
+        <h2 className="text-lg font-semibold text-gray-900 mb-2">Exam Window Closed</h2>
+        <p className="text-gray-500 text-sm mb-4">The exam window has ended.</p>
+        {scheduleCloseAt && (
+          <p className="text-xs text-gray-400 mb-6">
+            Closed at: {new Date(scheduleCloseAt).toLocaleString('en-PH', {
+              month: 'short', day: 'numeric', year: 'numeric',
+              hour: '2-digit', minute: '2-digit',
+            })}
+          </p>
+        )}
+        <p className="text-xs text-gray-400 mb-6">Please contact your instructor for assistance.</p>
+        <button onClick={handleLogout} className="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-6 py-2.5 rounded-lg">
+          Log out
+        </button>
       </div>
     </div>
   );

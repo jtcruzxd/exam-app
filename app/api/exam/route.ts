@@ -33,15 +33,47 @@ export async function GET() {
 
   // --- exam assignment ---
   const assignments = await sql`
-    SELECT exam_id FROM section_exam WHERE section_id = ${section.id} LIMIT 1`;
+    SELECT exam_id, scheduled_open_at, scheduled_close_at
+    FROM section_exam WHERE section_id = ${section.id} LIMIT 1`;
   if (assignments.length === 0)
     return NextResponse.json(
       { error: 'No exam has been assigned to your section yet.' },
       { status: 404 },
     );
 
+  // --- schedule enforcement ---
+  const assignment = assignments[0];
+  const now = new Date();
+  const openAt  = assignment.scheduled_open_at  ? new Date(assignment.scheduled_open_at)  : null;
+  const closeAt = assignment.scheduled_close_at ? new Date(assignment.scheduled_close_at) : null;
+
+  if (openAt && now < openAt) {
+    return NextResponse.json(
+      {
+        error: 'The exam has not opened yet.',
+        scheduledOpenAt: assignment.scheduled_open_at,
+        scheduledCloseAt: assignment.scheduled_close_at ?? null,
+        windowStatus: 'upcoming',
+        serverTime: now.toISOString(),
+      },
+      { status: 403 },
+    );
+  }
+  if (closeAt && now > closeAt) {
+    return NextResponse.json(
+      {
+        error: 'The exam window has closed.',
+        scheduledOpenAt: assignment.scheduled_open_at ?? null,
+        scheduledCloseAt: assignment.scheduled_close_at,
+        windowStatus: 'closed',
+        serverTime: now.toISOString(),
+      },
+      { status: 403 },
+    );
+  }
+
   const exams = await sql`
-    SELECT id, title, description FROM exams WHERE id = ${assignments[0].exam_id} LIMIT 1`;
+    SELECT id, title, description FROM exams WHERE id = ${assignment.exam_id} LIMIT 1`;
   if (exams.length === 0)
     return NextResponse.json({ error: 'Exam not found.' }, { status: 404 });
   const exam = exams[0];
@@ -51,15 +83,22 @@ export async function GET() {
     // Mock mode: clear any stale attempt so timer restarts on /start
     await sql`DELETE FROM exam_attempts WHERE student_id = ${session.userId} AND exam_id = ${exam.id}`;
   } else {
-    // Normal mode: one attempt only
+    // Normal mode: one attempt only — unless allow_retake is set for this student's result
     const prev = await sql`
-      SELECT id FROM results
+      SELECT id, allow_retake FROM results
       WHERE student_id = ${session.userId} AND exam_id = ${exam.id} LIMIT 1`;
-    if (prev.length > 0)
-      return NextResponse.json(
-        { error: 'You have already taken this exam. Your submission has been recorded.' },
-        { status: 409 },
-      );
+    if (prev.length > 0) {
+      if (prev[0].allow_retake) {
+        // Admin granted a retake — clear old result and attempt so the student starts fresh
+        await sql`DELETE FROM results       WHERE student_id = ${session.userId} AND exam_id = ${exam.id}`;
+        await sql`DELETE FROM exam_attempts WHERE student_id = ${session.userId} AND exam_id = ${exam.id}`;
+      } else {
+        return NextResponse.json(
+          { error: 'You have already taken this exam. Your submission has been recorded.' },
+          { status: 409 },
+        );
+      }
+    }
   }
 
   // Check if the student already has an in-progress attempt (page refresh after first answer,

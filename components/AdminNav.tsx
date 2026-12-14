@@ -4,6 +4,30 @@ import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 
+function SystemClock() {
+  const [time, setTime] = useState('');
+  const [date, setDate] = useState('');
+
+  useEffect(() => {
+    function tick() {
+      const now = new Date();
+      setTime(now.toLocaleTimeString('en-PH', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+      setDate(now.toLocaleDateString('en-PH', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }));
+    }
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  if (!time) return null;
+  return (
+    <div className="px-5 py-3 border-b border-gray-700 text-center">
+      <div className="text-white font-mono text-lg font-bold tabular-nums">{time}</div>
+      <div className="text-gray-400 text-xs mt-0.5">{date}</div>
+    </div>
+  );
+}
+
 const navItems = [
   { href: '/admin',          label: 'Dashboard', icon: '🏠' },
   { href: '/admin/sections', label: 'Sections',  icon: '📂' },
@@ -93,6 +117,7 @@ export default function AdminNav({ username }: { username: string }) {
           <div className="text-white font-bold text-base leading-tight">Exam Admin</div>
           <div className="text-gray-400 text-xs mt-0.5 truncate">{username}</div>
         </div>
+        <SystemClock />
         <NavLinks />
       </aside>
     );
@@ -137,6 +162,7 @@ export default function AdminNav({ username }: { username: string }) {
         className="fixed top-14 left-0 bottom-0 z-30 w-56 bg-gray-900 flex flex-col shadow-xl transition-transform duration-250 ease-in-out"
         style={{ transform: open ? 'translateX(0)' : 'translateX(-100%)' }}
       >
+        <SystemClock />
         <NavLinks onClick={() => setOpen(false)} />
       </div>
     </>
