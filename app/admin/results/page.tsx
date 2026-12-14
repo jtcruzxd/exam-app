@@ -14,6 +14,31 @@ interface Result {
   exams: { title: string } | null;
 }
 
+interface BreakdownItem {
+  number: number;
+  questionId: string;
+  questionText: string;
+  questionType: string;
+  correctAnswer: string;
+  studentAnswer: string;
+  correct: boolean;
+  points: number;
+  earned: number;
+  aiGraded: boolean;
+  rationale: string | null;
+}
+
+interface ResultDetail {
+  id: string;
+  studentName: string;
+  sectionName: string;
+  examTitle: string;
+  score: number;
+  totalPoints: number;
+  submittedAt: string;
+  breakdown: BreakdownItem[];
+}
+
 interface Section {
   id: string;
   name: string;
@@ -30,6 +55,12 @@ export default function ResultsPage() {
   const [printingAll, setPrintingAll] = useState(false);
   const [flash, setFlash] = useState('');
   const [siteTitle, setSiteTitle] = useState('Examination System');
+
+  // Essay detail modal
+  const [detailResult, setDetailResult]   = useState<ResultDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [overriding, setOverriding]       = useState<string | null>(null); // questionId
+  const [overrideValues, setOverrideValues] = useState<Record<string, string>>({});
 
   const showFlash = (msg: string) => {
     setFlash(msg);
@@ -130,6 +161,54 @@ export default function ResultsPage() {
       ? (sections.find((s) => s.id === filterSection)?.name ?? null)
       : null;
     printReport({ results: displayed, sectionName, siteTitle });
+  }
+
+  async function openDetail(id: string) {
+    setDetailLoading(true);
+    setDetailResult(null);
+    setOverrideValues({});
+    const res = await fetch(`/api/results/${id}`);
+    if (res.ok) {
+      const data: ResultDetail = await res.json();
+      setDetailResult(data);
+      // Seed override inputs with current earned values for essay questions
+      const seeds: Record<string, string> = {};
+      data.breakdown.forEach((item) => {
+        if (item.questionType === 'sa') seeds[item.questionId] = String(item.earned);
+      });
+      setOverrideValues(seeds);
+    }
+    setDetailLoading(false);
+  }
+
+  async function saveOverride(resultId: string, questionId: string) {
+    setOverriding(questionId);
+    const score = Number(overrideValues[questionId] ?? 0);
+    const res = await fetch(`/api/results/${resultId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ questionId, score }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      showFlash('Score updated.');
+      // Update local detail state
+      setDetailResult((prev) => {
+        if (!prev) return prev;
+        const updated = prev.breakdown.map((item) =>
+          item.questionId === questionId
+            ? { ...item, earned: data.newScore, rationale: `Manually set to ${data.newScore}/${item.points} by admin.`, aiGraded: false }
+            : item
+        );
+        const newTotal = updated.reduce((s, i) => s + i.earned, 0);
+        return { ...prev, score: data.newTotal ?? newTotal, breakdown: updated };
+      });
+      // Update the main list too
+      setResults((prev) => prev.map((r) => r.id === resultId ? { ...r, score: data.newTotal ?? r.score } : r));
+    } else {
+      showFlash(data.error || 'Failed to update score.');
+    }
+    setOverriding(null);
   }
 
   const PrintIcon = () => (
@@ -312,6 +391,12 @@ export default function ResultsPage() {
                     <td className="px-5 py-3 text-right">
                       <div className="flex items-center justify-end gap-3">
                         <button
+                          onClick={() => openDetail(r.id)}
+                          className="text-indigo-500 hover:text-indigo-700 text-xs font-medium"
+                        >
+                          Review
+                        </button>
+                        <button
                           onClick={() => printOne(r.id)}
                           disabled={printing === r.id}
                           title="Print answer paper"
@@ -336,6 +421,120 @@ export default function ResultsPage() {
           </div>
         )}
       </div>
+
+      {/* ── Essay Review Modal ──────────────────────────── */}
+      {(detailLoading || detailResult) && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-start justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-3xl my-8">
+            {/* Header */}
+            <div className="flex items-center justify-between px-6 py-4 border-b border-gray-200">
+              <div>
+                <h2 className="font-bold text-gray-900 text-lg">
+                  {detailResult ? `${detailResult.studentName} — ${detailResult.examTitle}` : 'Loading…'}
+                </h2>
+                {detailResult && (
+                  <p className="text-sm text-gray-500 mt-0.5">
+                    Section: {detailResult.sectionName} · Score: <strong>{detailResult.score}/{detailResult.totalPoints}</strong>
+                    {' '}
+                    <span className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
+                      (detailResult.score / detailResult.totalPoints) >= 0.75
+                        ? 'bg-green-100 text-green-700'
+                        : 'bg-red-100 text-red-700'
+                    }`}>
+                      {Math.round((detailResult.score / detailResult.totalPoints) * 100)}%
+                    </span>
+                  </p>
+                )}
+              </div>
+              <button onClick={() => setDetailResult(null)} className="text-gray-400 hover:text-gray-600 text-2xl leading-none">×</button>
+            </div>
+
+            {detailLoading && (
+              <div className="px-6 py-12 text-center text-gray-400 text-sm">Loading answers…</div>
+            )}
+
+            {detailResult && (
+              <div className="divide-y divide-gray-100 max-h-[65vh] overflow-y-auto">
+                {detailResult.breakdown.map((item) => (
+                  <div key={item.questionId} className={`px-6 py-4 ${item.questionType === 'sa' ? 'bg-indigo-50/40' : ''}`}>
+                    <div className="flex items-start gap-3">
+                      <span className={`flex-shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold mt-0.5 ${
+                        item.earned === item.points ? 'bg-green-100 text-green-700'
+                        : item.earned > 0 ? 'bg-amber-100 text-amber-700'
+                        : 'bg-red-100 text-red-700'
+                      }`}>
+                        {item.earned === item.points ? '✓' : item.earned > 0 ? '~' : '✗'}
+                      </span>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm font-medium text-gray-800 mb-1">
+                          {item.number}. {item.questionText}
+                          {item.questionType === 'sa' && (
+                            <span className="ml-2 text-xs text-indigo-600 bg-indigo-100 px-1.5 py-0.5 rounded-full">Essay</span>
+                          )}
+                          {item.aiGraded && (
+                            <span className="ml-1 text-xs text-purple-600 bg-purple-100 px-1.5 py-0.5 rounded-full">🤖 AI graded</span>
+                          )}
+                        </p>
+                        <div className="text-xs mb-1">
+                          <span className="text-gray-500">Student: </span>
+                          <span className={`font-medium ${item.earned === item.points ? 'text-green-700' : item.earned > 0 ? 'text-amber-700' : 'text-red-600'}`}>
+                            {item.studentAnswer || <em className="text-gray-400">no answer</em>}
+                          </span>
+                        </div>
+                        {(item.questionType !== 'sa' || item.earned < item.points) && (
+                          <div className="text-xs mb-1">
+                            <span className="text-gray-500">Expected: </span>
+                            <span className="text-green-700 font-medium">{item.correctAnswer}</span>
+                          </div>
+                        )}
+                        {item.rationale && (
+                          <div className="text-xs text-purple-700 bg-purple-50 border border-purple-200 rounded-lg px-3 py-2 mt-2 mb-2">
+                            💬 {item.rationale}
+                          </div>
+                        )}
+                        {item.questionType === 'sa' ? (
+                          <div className="flex items-center gap-2 mt-2">
+                            <span className="text-xs text-gray-500 font-medium">Score:</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={item.points}
+                              value={overrideValues[item.questionId] ?? item.earned}
+                              onChange={(e) => setOverrideValues((prev) => ({ ...prev, [item.questionId]: e.target.value }))}
+                              className="w-16 border border-gray-300 rounded px-2 py-0.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                            />
+                            <span className="text-xs text-gray-400">/ {item.points}</span>
+                            <button
+                              onClick={() => saveOverride(detailResult.id, item.questionId)}
+                              disabled={overriding === item.questionId}
+                              className="text-xs font-medium text-indigo-600 hover:text-indigo-800 border border-indigo-300 hover:border-indigo-500 px-2 py-0.5 rounded disabled:opacity-50"
+                            >
+                              {overriding === item.questionId ? 'Saving…' : 'Save'}
+                            </button>
+                          </div>
+                        ) : (
+                          <p className="text-xs text-gray-400 mt-1">{item.earned}/{item.points} pt{item.points !== 1 ? 's' : ''}</p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {detailResult && (
+              <div className="px-6 py-4 border-t border-gray-100 flex justify-between items-center">
+                <p className="text-xs text-gray-400">
+                  {detailResult.breakdown.filter(i => i.questionType === 'sa').length} essay question(s) — adjust scores above if needed.
+                </p>
+                <button onClick={() => printOne(detailResult.id)} className="text-xs text-blue-600 hover:text-blue-800 font-medium">
+                  Print paper
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

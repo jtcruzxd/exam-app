@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import sql from '@/lib/db';
 import { getSession } from '@/lib/auth';
 import { isCorrect, resolveAnswer } from '@/lib/grade';
+import { gradeEssay } from '@/lib/ai-grade';
 
 export const dynamic = 'force-dynamic';
 
@@ -69,20 +70,64 @@ export async function POST(req: NextRequest) {
 
   let score = 0;
   let totalPoints = 0;
-  const breakdown = questions.map((q) => {
+  const essayScores: Record<string, { score: number; maxPoints: number; rationale: string; aiGraded: boolean }> = {};
+
+  // Grade essay (sa) questions with AI in parallel, others synchronously
+  const gradingTasks = questions.map(async (q) => {
     const parsedChoices = typeof q.choices === 'string' ? JSON.parse(q.choices) : q.choices;
-    totalPoints += q.points;
     const studentAns: string = (effectiveAnswers[q.id] ?? '').toString().trim();
-    const correct = isCorrect(studentAns, q.answer, parsedChoices);
-    if (correct) score += q.points;
+
+    if (q.question_type === 'sa') {
+      const result = await gradeEssay(q.question_text, studentAns, q.answer, q.points);
+      essayScores[q.id] = result;
+      return {
+        questionId: q.id,
+        questionText: q.question_text,
+        questionType: q.question_type,
+        correct: result.score === q.points,
+        correctAnswer: q.answer,
+        studentAnswer: studentAns,
+        points: q.points,
+        earned: result.score,
+        aiGraded: result.aiGraded,
+        rationale: result.rationale,
+        parsedChoices,
+        rawPoints: q.points,
+      };
+    } else {
+      const correct = isCorrect(studentAns, q.answer, parsedChoices);
+      return {
+        questionId: q.id,
+        questionText: q.question_text,
+        questionType: q.question_type,
+        correct,
+        correctAnswer: resolveAnswer(q.answer, parsedChoices),
+        studentAnswer: studentAns,
+        points: q.points,
+        earned: correct ? q.points : 0,
+        aiGraded: false,
+        rationale: null,
+        parsedChoices,
+        rawPoints: q.points,
+      };
+    }
+  });
+
+  const gradedItems = await Promise.all(gradingTasks);
+
+  const breakdown = gradedItems.map((item) => {
+    totalPoints += item.rawPoints;
+    score += item.earned;
     return {
-      questionId: q.id,
-      questionText: q.question_text,
-      correct,
-      correctAnswer: resolveAnswer(q.answer, parsedChoices),
-      studentAnswer: studentAns,
-      points: q.points,
-      earned: correct ? q.points : 0,
+      questionId: item.questionId,
+      questionText: item.questionText,
+      correct: item.correct,
+      correctAnswer: item.correctAnswer,
+      studentAnswer: item.studentAnswer,
+      points: item.points,
+      earned: item.earned,
+      aiGraded: item.aiGraded,
+      rationale: item.rationale,
     };
   });
 
@@ -90,14 +135,32 @@ export async function POST(req: NextRequest) {
     await sql`DELETE FROM results WHERE student_id = ${session.userId} AND exam_id = ${examId}`;
   }
 
+  // Check if essay_scores column exists
+  const essayColCheck = await sql`
+    SELECT column_name FROM information_schema.columns
+    WHERE table_name = 'results' AND column_name = 'essay_scores'
+  `;
+  const hasEssayCol = essayColCheck.length > 0;
+
   try {
-    await sql`
-      INSERT INTO results (student_name, section_id, exam_id, score, total_points, answers, student_id)
-      VALUES (
-        ${(session.fullName || session.username).trim()},
-        ${session.sectionId}, ${examId}, ${score}, ${totalPoints},
-        ${JSON.stringify(effectiveAnswers)}, ${session.userId}
-      )`;
+    if (hasEssayCol && Object.keys(essayScores).length > 0) {
+      await sql`
+        INSERT INTO results (student_name, section_id, exam_id, score, total_points, answers, student_id, essay_scores)
+        VALUES (
+          ${(session.fullName || session.username).trim()},
+          ${session.sectionId}, ${examId}, ${score}, ${totalPoints},
+          ${JSON.stringify(effectiveAnswers)}, ${session.userId},
+          ${JSON.stringify(essayScores)}
+        )`;
+    } else {
+      await sql`
+        INSERT INTO results (student_name, section_id, exam_id, score, total_points, answers, student_id)
+        VALUES (
+          ${(session.fullName || session.username).trim()},
+          ${session.sectionId}, ${examId}, ${score}, ${totalPoints},
+          ${JSON.stringify(effectiveAnswers)}, ${session.userId}
+        )`;
+    }
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
     if (msg.includes('uq_results_student_exam') || msg.includes('duplicate key'))

@@ -49,6 +49,16 @@ export async function POST() {
       applied.push('app_users.override_exam_id');
     }
 
+    // ── 4. essay_scores on results ────────────────────────────────────────
+    const essayCol = await sql`
+      SELECT column_name FROM information_schema.columns
+      WHERE table_name = 'results' AND column_name = 'essay_scores'
+    `;
+    if (essayCol.length === 0) {
+      await sql`ALTER TABLE results ADD COLUMN IF NOT EXISTS essay_scores jsonb`;
+      applied.push('results.essay_scores');
+    }
+
     return NextResponse.json({
       ok: true,
       applied: applied.length > 0 ? applied : ['Nothing to do — all migrations already applied.'],
@@ -68,7 +78,7 @@ export async function GET() {
   if (!session || session.role !== 'admin')
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-  const [schedCols, retakeCol, overrideCol] = await Promise.all([
+  const [schedCols, retakeCol, overrideCol, essayCol] = await Promise.all([
     sql`SELECT column_name FROM information_schema.columns
         WHERE table_name = 'section_exam'
           AND column_name IN ('scheduled_open_at', 'scheduled_close_at')`,
@@ -76,13 +86,16 @@ export async function GET() {
         WHERE table_name = 'results' AND column_name = 'allow_retake'`,
     sql`SELECT column_name FROM information_schema.columns
         WHERE table_name = 'app_users' AND column_name = 'override_exam_id'`,
+    sql`SELECT column_name FROM information_schema.columns
+        WHERE table_name = 'results' AND column_name = 'essay_scores'`,
   ]);
 
   return NextResponse.json({
     migrations: [
-      { name: 'Exam schedule (section_exam)',   applied: schedCols.length === 2 },
-      { name: 'Retake flag (results)',           applied: retakeCol.length > 0 },
+      { name: 'Exam schedule (section_exam)',      applied: schedCols.length === 2 },
+      { name: 'Retake flag (results)',              applied: retakeCol.length > 0 },
       { name: 'Student exam override (app_users)', applied: overrideCol.length > 0 },
+      { name: 'AI essay scores (results)',          applied: essayCol.length > 0 },
     ],
   });
 }
