@@ -117,17 +117,30 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
 
 /**
  * PATCH /api/results/:id
- * Admin manually overrides the score for a specific essay question.
+ * Admin or examiner overrides the score for a specific essay question.
+ * Examiners can only update results for their assigned sections.
  * Body: { questionId: string, score: number }
  */
 export async function PATCH(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getSession();
-  if (!session || session.role !== 'admin')
+  if (!session || (session.role !== 'admin' && session.role !== 'examiner'))
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   const { questionId, score: newScore } = await req.json();
   if (!questionId || newScore === undefined)
     return NextResponse.json({ error: 'questionId and score are required.' }, { status: 400 });
+
+  // For examiners: verify the result belongs to one of their sections
+  if (session.role === 'examiner') {
+    const sectionCheck = await sql`
+      SELECT r.id FROM results r
+      JOIN examiner_sections es ON es.section_id = r.section_id
+      WHERE r.id = ${params.id} AND es.user_id = ${session.userId}
+      LIMIT 1
+    `;
+    if (sectionCheck.length === 0)
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  }
 
   // Fetch current result
   const rows = await sql`
